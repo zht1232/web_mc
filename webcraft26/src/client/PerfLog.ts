@@ -509,6 +509,23 @@ export class PerfLog {
     lines.push(`draw call: ${f1(this.drawsTotal / Math.max(1, frames))}/帧`);
     lines.push(`区块: 已加载 ${this.game.level.chunks.size} | section ${this.game.renderer.meshStats.sections} | 队列 ${this.game.chunkProvider.queueLength}`);
     lines.push(`每帧应用区块 ${f1(this.appliedTotal / Math.max(1, frames))} 个 | 每帧建网格 ${f1(this.meshedTotal / Math.max(1, frames))} 个 section | 实体 ${this.game.entityManager.getEntities().length}`);
+    // Entity composition: the tick/entity phases scale with the count, and a few thousand
+    // items/orbs look very different from a mob leak. One line makes the next report actionable.
+    const hist = new Map<string, number>();
+    const entities = this.game.entityManager.getEntities() as Iterable<{ getTypeName(): string }>;
+    for (const e of entities) {
+      const n = e.getTypeName();
+      hist.set(n, (hist.get(n) ?? 0) + 1);
+    }
+    const histTop = [...hist.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12)
+      .map(([n, c]) => `${n} ${c}`).join(', ');
+    lines.push(`实体类型 top: ${histTop || '—'}`);
+    const ss = (this.game.entityManager as unknown as {
+      spawnStats?: { passes: number; spawned: number; chunkGenSpawns: number; skippedEntries: number };
+    }).spawnStats;
+    if (ss) {
+      lines.push(`自然生成: passes ${ss.passes} / spawned ${ss.spawned} / chunkGen ${ss.chunkGenSpawns} / skipped ${ss.skippedEntries}`);
+    }
     lines.push(`FramePacer: ${JSON.stringify(this.game.pacer.stats())}`);
     lines.push('');
     lines.push(`判定: ${verdict}`);

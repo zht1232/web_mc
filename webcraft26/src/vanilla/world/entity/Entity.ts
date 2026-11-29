@@ -56,6 +56,8 @@ export interface MobWorld {
   isDay(): boolean;
   getBrightness(x: number, y: number, z: number): number;
   getSkyDarken(): number;
+  /** MobSensing.hasLineOfSight: no colliding block between the two points. */
+  hasLineOfSight?(ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean;
   /** Biome name at a position (villager type selection). */
   getBiomeName?(x: number, y: number, z: number): string;
   /** Item registry used to build villager trade offers. */

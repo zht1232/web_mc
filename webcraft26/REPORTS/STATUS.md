@@ -92,7 +92,7 @@ node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/de
 | 水面 | ✅ | 2026-11-28：按 Complementary Reimagined r5.9.3 源码移植——30 步 SSR（6 次细化、边界/亮度衰减）、GetSky 天空反射（三段渐变+日落带+太阳眩光）、GGX 高光、深度差水雾与 Fresnel⁴ alpha；high/ultra 追加星空与云层反射（SKY_EFFECT_REFLECTION_TRANSLUCENT）；默认档平面镜面水。未含折射/焦散 |
 | 体积光（god rays） | ✅ | 2026-11-28：按 `lib/atmospherics/volumetricLight/volumetricLight.glsl` 移植——半分辨率 10 near + 1 far 采样、fogCurve 0.9/distribution 2.0、双级联阴影遮蔽、COMPOSITE1 的 lightColor 与 Step1/Step5 系数；medium/high/ultra 启用，`test-volumetric-light` 6/6 |
 | 体积云 | ✅ | 2026-11-28：按 `lib/atmospherics/clouds/reimaginedClouds.glsl`（CLOUD_STYLE 1 / CLOUD_QUALITY 2）移植——192±4.2 云层 slab 半分辨率射线行进（最多 48 步）、GetRoundedCloudCoord 等值面、双采样朝阳着色、地形深度遮挡与级联阴影；覆盖率噪声场由 256² 可平铺 fBm 按 pack 纹理的 24% 二值分布生成（`TextureManager.cloudNoise`）。shader 云启用时跳过原版 26.2 体素云层，`test-volumetric-clouds` 5/5 |
-| 第一人称手/手持物 | ⚠️ | display transform 已按 JSON 移植；物品略偏大/贴边，待逐项对参考图 |
+| 第一人称手/手持物 | ⚠️ | display transform 已按 JSON 移植；手持方块已按参考图对齐（见 P0 #2），扁平物品（剑/弓等）的尺寸仍待逐项对图 |
 | 粒子 | ⚠️ | 方块破碎/环境粒子已有；粒子表覆盖不完整。2026-11-28：方块破碎粒子按 `BlockTintSource.colorAsTerrainParticle` 上色——草/蕨/树叶用群系草色/叶色，草方块明确不上色（dirt 贴图），红石线按 power 上色；`test-player-motion` 实测草粒子 (0.33,0.79,0.25) |
 | 菜单/设置页帧率 | ✅ | 2026-11-21 修：菜单打开时不再绘制被立即擦掉的 HUD；菜单泥土背景改为一次缓存 + 单次 `drawImage`；HUD 改为脏标记重绘。1600x900@1.5 下暂停页 10→56 fps、视频设置 12→60 fps，`screens` 59.5→1.0 ms/帧 |
 | HUD 空转重绘 | ✅ | 同一份 HudState 不再每帧重画；静止时 0 次 `hud.render`（`test-hud-dirty`）。聊天/Toast/受伤/切槽/缩放会立即触发一次 |
@@ -103,7 +103,7 @@ node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/de
 ### 实体
 | 项 | 状态 | 说明 |
 |---|---|---|
-| 25 种可渲染生物 | ✅ | 34 个 mob 工厂 + 数据驱动模型；变体共用基础模型/贴图；`test-mobs-render` 20 项 |
+| 63 个实体模型 / 69 个实体工厂 | ✅ | `MODEL_REGISTRY` 63 个模型、`EntityFactory` 69 个工厂（含船/矿车/投掷物/掉落物），变体共用基础模型/贴图；`test-mobs-render` 20 项 |
 | 羊的羊毛层 | ✅ | 2026-11-21 修：`SheepFurModel` + DyeColor tint + 随机毛色；剪毛后隐藏（测试 [20]） |
 | 骷髅弓 | ✅ | 2026-11-28：改为原版弓物品模型（通用 `ItemInHandLayer` + `thirdperson_righthand` 姿态 + 16×16 物品纹理），自绘方块弓已移除；弓姿按原版只在 aggressive 且持弓时抬起 |
 | 药箭 | ✅ | 2026-11-28：`crafting_imbue` 配方（3x3 全满、中心滞留药水、其余 8 格箭 → 8 支带 `potion` 组件的药箭，消耗全部 9 格且不返还玻璃瓶）；弓发射 `tipped_arrow` 时箭实体携带药水并按原版 `POTION_DURATION_SCALE=0.125` 缩短时长、命中后施加效果（含立即伤害/治疗的亡灵反转）；`#minecraft:tradeable` 41 种药水（含 turtle_master 双效果）；`test-tipped-arrow` 10 项。缺口：药箭图标/实体未按药水颜色着色（cosmetic） |
@@ -111,7 +111,7 @@ node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/de
 | 亡灵日照燃烧 | ✅ | 2026-11-28 修：`Mob.tick` 覆盖 `LivingEntity.tick` 后漏调 `tickDamageOverTime()`，僵尸/骷髅等会着火但永远不掉血（白天越积越多）。现在火焰/岩浆伤害对 mob 生效，`test-review-fixes` 实测 100 tick 掉 2 血并持续燃烧 |
 | 剪羊毛 | ✅ | 2026-11-21：剪刀右键羊 → `sheared`、掉落 1–3 个对应颜色羊毛、播放 `entity.sheep.shear`；重复点击不再掉落 |
 | 鸡下蛋 / 投蛋 | ✅ | 成年鸡 6000–12000 tick 下蛋（幼鸡不下蛋）；投掷蛋落地/命中生物后 1/8 概率孵化幼鸡 |
-| Q 丢弃物品 | ✅ | Q 丢 1 个 / Ctrl+Q 丢整组，40 tick 拾取延迟，`dropped`/`drop` 统计；方块掉落物用真实 3D 方块模型（GROUND 展示变换、5 份堆叠），扁平物品仍用图标 sprite，`test-item-entity` 12/12 |
+| Q 丢弃物品 | ✅ | Q 丢 1 个 / Ctrl+Q 丢整组，40 tick 拾取延迟，`dropped`/`drop` 统计；方块掉落物用真实 3D 方块模型（GROUND 展示变换、5 份堆叠），扁平物品仍用图标 sprite，`test-item-entity` 13/13 |
 | 繁殖 / 喂养 / 幼年 | ✅ | 牛/猪/羊/鸡/兔/猫/豹猫/蘑菇牛：食物标签、600 tick 恋爱、6000 tick 冷却、幼年 0.5 缩放与成长、繁殖 XP、幼年无掉落；幼年专用几何体未接 |
 | 驯服（狼/猫） | ✅ | 骨头（狼）/生鳕鱼或鲑鱼（猫）1/3 驯服并消耗、`owner`、空白点击坐下/站起、坐下时停止 AI、驯服后不再以玩家为目标、`FollowOwnerGoal` 跟随并在 12 格外交互传送；驯服宠物随世界存档持久化；项圈渲染未接 |
 | 村民 / 宠物离线存档 | ✅ | 2026-11-28：世界级快照按实体 id 维护，区块卸载前由 `persistentCullHandler` 记录，玩家回到该区块时自动重生；保存时合并在线记录与离线快照，已死亡（加载范围内无实体）的条目清除；`test-review-fixes` 覆盖 |
@@ -152,11 +152,11 @@ node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/de
 | 附魔台 | ✅ | 书架功率 0–15、三档等级花费、青金石消耗、按物品类别随机词条与等级、`enchant_item` 统计与音效 |
 | 药水 / 酿造 | ✅ | 14 种药水 + 水/粗制/浓稠/平凡；红石延长、萤石强化、发酵蛛眼腐化；火药→喷溅、龙息→滞留；酿造台 3 瓶 + 原料 + 烈焰粉 20 燃料、400 tick；右键开酿造台；玻璃瓶装水；饮用应用效果并归还玻璃瓶；喷溅/滞留投掷物、距离衰减范围效果、滞留云（半径 3/600 tick/0.25 时长）；效果与 `potion` 组件随存档保存 |
 | 状态效果 HUD | ✅ | 右上角一列 24x24 背景 + 18x18 图标、剩余时间、等级罗马数字；剩余 <10s 闪烁；中毒/凋零时心形变绿/黑 |
-| 红石 | ✅ | 红石线功率/连接形状、拉杆/按钮/压力板、红石火把（反相 + 2 tick 调度 + 8 次/60 tick burnout）、中继器（1–4 档延迟/单向）、比较器（容器/蛋糕/堆肥桶模拟输入、侧输入、compare/subtract、2 tick）、侦测器（2 tick 脉冲）、日光探测器（天空光 + 太阳角 + 反相）、拌线/拌线钩、红石灯、木/铁门、活板门、栅栏门、TNT 信号点燃、活塞（普通/粘性，推/拉/12 格/不可推方块）、铁轨形状与动力轨供电、检测铁轨由矿车占用供电；缺粘液/蜂蜜牵引链、活塞 moving_piston 动画、矿车实体碰撞推挤、物品展示框/讲台/唱片机的比较器模拟输出 |
+| 红石 | ✅ | 红石线功率/连接形状、拉杆/按钮/压力板、红石火把（反相 + 2 tick 调度 + 8 次/60 tick burnout）、中继器（1–4 档延迟/单向）、比较器（容器/蛋糕/堆肥桶模拟输入、侧输入、compare/subtract、2 tick）、侦测器（2 tick 脉冲）、日光探测器（天空光 + 太阳角 + 反相）、拌线/拌线钩、红石灯、木/铁门、活板门、栅栏门、TNT 信号点燃、活塞（普通/粘性，推/拉/12 格/不可推方块）、铁轨形状与动力轨供电、检测铁轨由矿车占用供电；缺粘液/蜂蜜牵引链、活塞 moving_piston 动画、矿车实体碰撞推挤、物品展示框/讲台的比较器模拟输出 |
 | 床睡觉 | ✅ | 夜晚/雷暴、8 格内无怪物、床上方无遮挡才能入睡；60 tick 后跳到次日清晨、清雨、设置重生点并持久化；黑屏淡入淡出；睡眠中禁止移动/挖掘/攻击 |
 | 村民交易 | ✅ | 成年村民右键打开交易界面；报价成本/结果/使用次数、补货（每天 2 次）、等级提升追加报价；地图交易未接（流浪商人见下行） |
 | 成就（Advancements） | ⚠️ | 见「GUI」进度行：列表界面 + 8 类基础触发器（含 `villager_trade`）可用；树状布局与完整条件待补 |
-| 经验球/掉落物 | ✅ | 掉落物用物品图标 sprite（非 4px 占位），2026-11-28 补齐 26.2 `ItemEntityRenderer`：`spin=age/20+bobOffs` 弧度（此前多乘 2π，20 tick 就转一圈）、`bob` 加 `ITEM_MIN_HOVER_HEIGHT 0.0625`、按 `ItemClusterRenderState.getRenderedAmount` 渲染 1/2/3/4/5 份（≤1→1、≤16→2、≤32→3、≤48→4、其余→5），扁平 sprite 沿局部 Z 0.09375 排开 + ±0.075 随机 X/Y（种子 = 物品 id + damage）；`test-item-entity` 6 项。块状物品的真实 3D 模型仍走图标 sprite（后续批次） |
+| 经验球/掉落物 | ✅ | 掉落物用物品图标 sprite（非 4px 占位），2026-11-28 补齐 26.2 `ItemEntityRenderer`：`spin=age/20+bobOffs` 弧度（此前多乘 2π，20 tick 就转一圈）、`bob` 加 `ITEM_MIN_HOVER_HEIGHT 0.0625`、按 `ItemClusterRenderState.getRenderedAmount` 渲染 1/2/3/4/5 份（≤1→1、≤16→2、≤32→3、≤48→4、其余→5），扁平 sprite 沿局部 Z 0.09375 排开 + ±0.075 随机 X/Y（种子 = 物品 id + damage）；`test-item-entity` 13 项；块状物品走 `WorldItemRenderer` 的真实 3D 方块模型（GROUND 变换） |
 
 ### 世界生成 / 存档
 | 项 | 状态 | 说明 |
@@ -187,6 +187,9 @@ node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/de
 3. 水面远处/加载瞬间偶发灰色平面：本轮未复现，保留观察；复现后查水体层/光照贴图时序。
 4. 视觉观感与 BetterMC 整合包差距（用户反馈，持续）：资源/光影综合观感，逐项按下面
    光影清单推进，并对照 `shots/ref/*` 真值图。
+5. 光影与 Complementary Reimagined r5.9.3 逐 pass 对齐（2026-11-29 排期）：按
+   **日/月贴图与天空 → 云 → 体积光 → 水面 → 后处理（曝光/色调/雾）** 的顺序，
+   每个 pass 用固定时间/天气/机位的 A/B 截图验收，源真值为本机 `r5.9.3` 包。
 
 **光影 / 视觉清单（Complementary Reimagined r5.9.3 源码为真值，逐项打勾）**
 - [x] 水 SSR（30 步、6 次细化、边界/亮度衰减）、GetSky 天空反射、GGX 高光、水雾/菲涅尔 alpha
@@ -306,8 +309,7 @@ node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/de
   `speed`/`fire_resistance` 与 `long_night_vision`、`sharpness 3` 全部保留。截图
   `shots/diag/brewing-gui.png`、`brewing-block.png`、`hud-effects.png`、`splash-potion.png`、
   `lingering-cloud.png`。
-- 剩余：药水图标按效果染色、tooltip 列出效果、夜视亮度/隐身、滞留云的方块级模型（当前用染色粒子表现）、
-  药水箭。
+- 剩余：药水图标按效果染色、tooltip 列出效果、夜视亮度/隐身、滞留云的方块级模型（当前用染色粒子表现）。
 
 ### 红石基础（本轮新增）
 
@@ -433,7 +435,7 @@ node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/de
   与序列化）；回归 `test-advancements` 7/7、`test-taming` 7/7、`test-save` 49/49、
   `test-mobs-render` 20/20、`test-entities` 10/10、`test-spawn` 16/16、`test-containers` 全过、
   `smoke` 19/19。截图 `shots/diag/villager-trade.png`、`villager-scroll.png`。
-- 剩余：地图交易（需要结构定位与已填充地图）、流浪商人、村民繁殖/铁傀儡/袭击、
+- 剩余：地图交易（需要结构定位与已填充地图）、袭击与村庄英雄、
   工作与睡眠日程、附魔书 tooltip 显示附魔名与光效、交易音效目前只用 `entity.villager.yes`。
 
 ### 矿车 / 铁轨（2026-11-22）
@@ -581,7 +583,7 @@ node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/de
   转移 12 点、9 株成熟作物中 6 株被收割并补种、食物点增长、面包烘焙不积压小麦、
   食物/小麦/种子库存经 `autosave.flushNow` + `?world=` 重载）；回归
   `test-villager-trade` 14/14、`test-golem-villager` 22/22。
-- 剩余：昼夜作息/床与睡眠、农民 `UseBonemeal`、堆肥桶产出骨粉、工作站点走路聚集、
+- 剩余：农民 `UseBonemeal`、堆肥桶产出骨粉、工作动画/音效、
   玩家破坏耕地的 AI 反应。
 
 ### 生物手持物品模型（ItemInHandLayer，2026-11-28）
@@ -603,10 +605,54 @@ node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/de
   `setAggressive`，待机时手臂自然下垂、持弓不举。
 - 同时修正装备读取：装备槽里既有 `ItemStack` 也有 `{id, count}` 轻量对象，
   `isHoldingBow` 与护甲层改用 `stackId()`（原先 `mainHand.id` 直接读 ItemStack 会抛异常）。
-- 验证：`tsc` 0；`test-mobs-render` 20/20；`test-item-entity` 13/13；
+- 验证：`tsc` 0；新增 `scripts/test-held-item.mjs` **6/6**（弓提交 1 份、清空主手后 0 份且像素变化、
+  恢复后重新绘制）；回归 `test-mobs-render` 20/20、`test-item-entity` 13/13、
   `test-mob-equipment` 13/13；截图 `shots/diag/held-skeleton-front/right.png`、
   `held-wither-front.png`、`held-piglin-front.png`（骷髅待机下垂 + 握弓、凋灵骷髅石剑、
   僵尸猪灵金剑）。
+
+### 物品栏预览与性能诊断（2026-11-29）
+
+- 3D 预览朝向：GUI 相机在 +Z，`bodyRot` 原为 `180 + yaw` 让史蒂夫背对相机；改为 `yaw` 后
+  正面站立、手臂在身体两侧（`shots/diag/preview-front.png`，创造/生存背包共用）。
+- 性能报告（`PerfLog`）新增「实体类型 top」一行：`?play&perf=8` 的下一次报告可直接看出
+  几千个实体是物品、动物还是其它。
+- 本机报告分析（RTX 3080 Laptop，2548x1351）：GPU 场景 pass p50 仅 7–17ms，不是 GPU 瓶颈；
+  主线程 `tick` 108–150ms/帧（80%+）、`entities` 17–30ms/帧，实体数从 3371 涨到 7930。
+  0.3fps 的那份报告是标签页后台（单帧 103s）导致的无效样本。
+- 物品合并：`Game.dropItem` 按 `ItemEntity.tryToMerge` 在落点 0.5 格内合并同物品同组件堆叠，
+  避免农场把物品实体堆到数千个。
+- 实体 tick：新增 `EntityManager.simulationDistance = 128`——超出模拟距离的实体保留但不
+  再 tick（原版同样只 tick 模拟距离内的实体；渲染器本来就只画 96 格）。报告新增自然生成
+  统计（passes/spawned/chunkGen）。
+- 剩余：创造背包打开时 `icons` 27.5ms/帧、4176 次绘制，需要缓存/按页绘制；动物密度是否
+  来自区块生成动物等待下一次报告的「实体类型 top / chunkGen」确认。
+
+### 评审修复（2026-11-28，jury 第 1 轮）
+
+- 双箱子 GUI：`Game.openScreen` 透传参数，大箱子把 `menu.rows` 传给 `ChestScreen`
+  （此前恒为 3 行：槽 27–53 画到背包区、玩家槽无槽位不可点）。`test-double-chest`
+  新增 6 行/90 槽断言并补东西朝向的破坏用例（11/11）。
+- 漏斗区块卸载：`tickHoppers` 不再在 `!hasChunk` 时删除状态（那次 write 必然空转），
+  保留活状态，由 `persistHoppers` 在保存周期写回，GUI 改动不再静默丢失。
+- 发射器/投掷器容器按原版 9 格（比较器读数、漏斗写入槽位不再按 27 格）。
+- 大箱子破坏：`breakEffects` 把破坏前的 block state 传给 `dropBlockContainer`，
+  东西朝向的配对不再因空气回落 `facing=north` 而只掉一半、残留另一半记录。
+- 骷髅射箭：按 `AbstractSkeleton.performRangedAttack` 瞄准 `getY(1/3)` 并加
+  `水平距离*0.2` 抬升（原为固定 +0.05，10 格外必落空）；`RangedBowAttackGoal`
+  开火前做 `MobSensing.hasLineOfSight`（0.25 格采样碰撞体），起手 20 tick。
+  新增 `test-skeleton-aim` 4/4（墙后 0 箭、拆墙后命中、vy>0）。
+- `isHoldingBow` 改为精确匹配 `minecraft:bow`（弩不再触发 BOW_AND_ARROW）。
+- `test-worldgen` 村庄 POI 断言改为精确 1 钟/8 床/4 站点（与 STATUS 一致）。
+- 文档：顶层 README 移除已完成的 villagers/trading、advancements、minecarts；
+  `coverage/README.md` 标注为历史基线；STATUS 修正过期缺口（唱片机比较器、药水箭、
+  流浪商人/繁殖/铁傀儡/作息）、重复计数（test-item-entity 13/13）、模型/工厂数量
+  （63/69）与手持物证据（新增 `test-held-item` 6/6）。
+- 验证：`tsc` 0；`test-held-item` 6/6、`test-skeleton-aim` 4/4、
+  `test-double-chest` 11/11、`test-hopper` 15/15、`test-item-entity` 13/13、
+  `test-mobs-render` 20/20、`test-mob-equipment` 13/13、`test-entities` 全过、
+  `test-worldgen` 全过。
+- 未修（后续）：骷髅拉弓 20 tick 的可见蓄力动画/使用物品状态、副手物品（左手）。
 
 ### 怪物装备与稀有掉落（2026-11-28）
 
@@ -669,7 +715,7 @@ node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/de
   174×66、单床只容一人、日出唤醒并释放床、5 个睡眠记忆村民生成非玩家铁傀儡且
   记忆清零）；回归 `test-village-life` 8/8、`test-golem-villager` 22/22、
   `test-villager-trade` 14/14、`smoke` 19/19。
-- 剩余：工作/聚集时段（白天工作站点聚集、钟声会议）、袭击/流浪商人、床的 `occupied`
+- 剩余：袭击与村庄英雄、床的 `occupied`
   状态与 POI 全量、睡眠状态跨存档（当前读档后夜里会重新入睡）。
 
 ### 村民日程与村庄 POI（2026-11-28）
@@ -694,7 +740,7 @@ node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/de
   `test-village-life` 8/8（改为工作时段）、`test-villager-sleep` 13/13、
   `test-golem-villager` 22/22、`test-villager-trade` 14/14、`smoke` 19/19。
 - 剩余：工作动画/音效与 POI 全量（床 `occupied`、工作站点头部朝向）、地图交易、
-  流浪商人、袭击、钟的交互与村庄英雄。
+  袭击与村庄英雄、钟的交互。
 
 ### 流浪商人与商人羊驼（2026-11-28）
 

@@ -2254,12 +2254,12 @@ export class Game {
     if (this.sounds && !this.sounds.isUnlocked) void this.sounds.resume();
   }
 
-  /** Opens a GUI screen and releases the mouse so the buttons can be clicked. */  private openScreen(screen: ScreenRef): void {
+  /** Opens a GUI screen and releases the mouse so the buttons can be clicked. */  private openScreen(screen: ScreenRef, ...args: unknown[]): void {
     if (screen === 'inventory' || screen === 'creative') {
       this.survival.closeMenu();
       this.survival.openInventory();
     }
-    this.screens.open(screen);
+    this.screens.open(screen, ...args);
     this.keys.clear();
     if (document.pointerLockElement) document.exitPointerLock();
     // vanilla singleplayer pauses the integrated server while the pause menu is open
@@ -2571,7 +2571,44 @@ export class Game {
     const px = x === undefined ? this.player.pos.x : x + 0.5;
     const py = y === undefined ? this.player.pos.y + 1.2 : y + 0.25;
     const pz = z === undefined ? this.player.pos.z : z + 0.5;
-    const entity = new ItemEntity(this.level, px, py, pz, stack.copy());
+    // Source: ItemEntity.tryToMerge. Vanilla merges a new drop into a same-item stack
+    // within 0.5 blocks (AABB.inflate(0.5, 0, 0.5)) before it becomes its own entity.
+    // Without this, a farm that drops 25 items/s piles up thousands of item entities
+    // (they are the bulk of the entity tick in the perf reports).
+    let remaining = stack.getCount();
+    if (stack.item && remaining > 0) {
+      const itemId = stack.item.id;
+      const components = stack.components ?? {};
+      const mine = Object.keys(components);
+      for (const e of this.entityManager.getEntities()) {
+        if (remaining <= 0) break;
+        if (!(e instanceof ItemEntity) || e.isRemoved()) continue;
+        const dx = e.x - px, dz = e.z - pz;
+        if (dx * dx + dz * dz > 0.25 || Math.abs(e.y - py) > 1) continue;
+        const other = e.getItem();
+        if (!other.item || other.item.id !== itemId) continue;
+        const theirs = other.components ?? {};
+        const theirKeys = Object.keys(theirs);
+        if (theirKeys.length !== mine.length) continue;
+        let same = true;
+        for (const k of mine) {
+          const a = (components as Record<string, unknown>)[k];
+          const b = (theirs as Record<string, unknown>)[k];
+          if (typeof a === 'object' || typeof b === 'object' ? JSON.stringify(a) !== JSON.stringify(b) : a !== b) {
+            same = false;
+            break;
+          }
+        }
+        if (!same) continue;
+        const room = other.getMaxStackSize() - other.getCount();
+        if (room <= 0) continue;
+        const moved = Math.min(room, remaining);
+        other.grow(moved);
+        remaining -= moved;
+      }
+    }
+    if (remaining <= 0) return;
+    const entity = new ItemEntity(this.level, px, py, pz, stack.copyWithCount(remaining));
     entity.setPickupDelay(10);
     this.entityManager.spawnEntity(entity);
   }
@@ -2664,7 +2701,9 @@ export class Game {
     }
     // Vanilla container blocks drop every stored stack when broken.
     const brokenName = this.mc.blockOf(state).name;
-    if (this.isContainerBlock(brokenName)) this.dropBlockContainer(brokenName, x, y, z);
+    // The block is already air when breakEffects runs, so hand the pre-break state to the
+    // drop helper: the chest facing decides which neighbour is the other half.
+    if (this.isContainerBlock(brokenName)) this.dropBlockContainer(brokenName, x, y, z, state);
     spawnBlockBreakParticles(state, x, y, z, 20);
     // SoundType.getBreakSound at volume (v + 1) / 2 and pitch * 0.8 (BlockBehaviour / LevelEvent 2001)
     this.sounds.play(`${this.blockSoundBase(state)}.break`, x + 0.5, y + 0.5, z + 0.5, 1, 0.8);
@@ -3233,7 +3272,9 @@ export class Game {
     } else {
       this.survival.activeMenu = menu;
     }
-    this.openScreen(isFurnace ? 'furnace' : 'chest');
+    // ChestScreen/ContainerScreen: a double chest is a 6-row generic_54 background, a single
+    // chest 3 rows (the menu owns the row count, so pass it through instead of assuming 3).
+    this.openScreen(isFurnace ? 'furnace' : 'chest', (menu as { rows?: number }).rows ?? 3);
   }
 
   // ------------------------------------------------------------ container records
@@ -3249,9 +3290,12 @@ export class Game {
   }
 
   /** ChestBlock.getConnectedDirection: the same-type/same-facing chest on the perpendicular axis. */
-  private chestPartner(name: string, x: number, y: number, z: number): { x: number; y: number; z: number } | null {
+  private chestPartner(
+    name: string, x: number, y: number, z: number, stateAt?: number,
+  ): { x: number; y: number; z: number } | null {
     if (!this.isChestBlock(name)) return null;
-    const state = this.level.getBlockState(x, y, z);
+    // `stateAt` lets callers that run after the block was removed keep the real facing.
+    const state = stateAt ?? this.level.getBlockState(x, y, z);
     const facing = this.mc.getProp(state, 'facing') ?? 'north';
     const alongX = facing === 'north' || facing === 'south';
     for (const s of [-1, 1]) {
@@ -3409,6 +3453,7 @@ export class Game {
       ? (rec.data as { items: unknown[] }).items : [];
     const size = name === 'hopper' ? 5
       : name === 'brewing_stand' ? 5
+      : name === 'dispenser' || name === 'dropper' ? 9
       : name === 'furnace' || name === 'blast_furnace' || name === 'smoker' ? 3 : 27;
     return {
       getContainerSize: () => size,
@@ -3423,7 +3468,7 @@ export class Game {
   }
 
   /** Breaking a container drops every stored stack and clears its record. */
-  private dropBlockContainer(name: string, x: number, y: number, z: number): void {
+  private dropBlockContainer(name: string, x: number, y: number, z: number, stateAt?: number): void {
     const key = `${name}@${x},${y},${z}`;
     // Hoppers keep their contents in the live state map, not in a cached menu.
     const hopper = this.hoppers.get(`${x},${y},${z}`);
@@ -3467,7 +3512,7 @@ export class Game {
       }
       this.blockContainers.delete(key);
     } else {
-      const partner = this.chestPartner(name, x, y, z);
+      const partner = this.chestPartner(name, x, y, z, stateAt);
       if (partner) targets.push(partner);
       for (const p of targets) {
         const chunk = this.level.getChunk(p.x >> 4, p.z >> 4);
@@ -3512,11 +3557,12 @@ export class Game {
   private tickHoppers(): void {
     for (const [key, state] of this.hoppers) {
       const [x, y, z] = key.split(',').map(Number);
-      if (!this.level.hasChunk(x >> 4, z >> 4)) {
-        this.writeBlockContainer('hopper', x, y, z, state.container);
-        this.hoppers.delete(key);
-        continue;
-      }
+      // An unloaded chunk cannot receive the block-entity write (getChunk returns
+      // undefined), so keep the live state: it stays authoritative for this session and
+      // persistHoppers() freezes it into the chunk on the next save cycle. Deleting the
+      // state here (with the write silently failing) would drop a GUI edit made after
+      // the last transfer.
+      if (!this.level.hasChunk(x >> 4, z >> 4)) continue;
       const blockState = this.level.getBlockState(x, y, z);
       if (this.mc.blockOf(blockState).name !== 'hopper') {
         this.hoppers.delete(key);
@@ -3620,6 +3666,7 @@ export class Game {
   /** Container size used when a block's record is read without an open menu. */
   private containerSizeOf(name: string): number {
     if (name === 'hopper' || name === 'brewing_stand') return 5;
+    if (name === 'dispenser' || name === 'dropper') return 9;
     if (name === 'furnace' || name === 'blast_furnace' || name === 'smoker') return 3;
     return 27;
   }

@@ -154,8 +154,8 @@ try {
   await waitTicks(page, 32);
   const t2 = await readTotals();
   const moved = t2.target - t1.target;
-  check('the transfer keeps the vanilla 8 tick cadence',
-    moved >= 3 && moved <= 6 && t2.source + t2.hopper + t2.target === 10,
+  check('the transfer keeps the vanilla 8 tick cadence (4 moves in 32 ticks)',
+    moved === 4 && t2.source + t2.hopper + t2.target === 10,
     { moved, t1, t2 });
 
   // Redstone lock: a powered hopper stops moving items but keeps its contents.

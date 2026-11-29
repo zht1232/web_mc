@@ -408,7 +408,9 @@ export abstract class EntityRenderer<T extends Entity = Entity> {
     ctx.isAggressive = typeof mob.isAggressive === 'function' ? mob.isAggressive() : false;
     // SkeletonRenderer: state.isHoldingBow = main hand item is a bow.
     const mainHand = typeof mob.getMainHandItem === 'function' ? mob.getMainHandItem() : null;
-    ctx.isHoldingBow = stackId(mainHand).endsWith('bow');
+    // AbstractSkeletonRenderer: entity.getMainHandItem().is(Items.BOW) — an exact match,
+    // so a crossbow must not put the skeleton into the BOW_AND_ARROW pose.
+    ctx.isHoldingBow = stackId(mainHand) === 'minecraft:bow';
     ctx.swell = typeof mob.swell === 'number' ? Math.min(1, Math.max(0, mob.swell)) : 0;
     // ChickenModel/ParrotModel: flapAngle = (sin(flap) + 1) * flapSpeed. The flap
     // counters live in the survival package's Chicken/Parrot classes; approximate

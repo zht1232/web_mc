@@ -101,6 +101,14 @@ export class EntityManager implements MobWorld {
   private nextId = 1;
   private tickCounter = 0;
   private readonly despawnDistance: number;
+  /**
+   * Vanilla ticks entities only inside the simulation distance; this client loads
+   * render-distance chunks (25x25 by default), and ticking every persistent animal
+   * in that whole area was the dominant cost of the 8000-entity perf reports.
+   * Entities beyond this radius stay alive (and keep their chunk record) but are
+   * frozen until the player comes back. The renderer already culls at 96 blocks.
+   */
+  simulationDistance = 128;
   private readonly spawnInterval: number;
   private readonly chunksPerTick: number;
 
@@ -148,6 +156,32 @@ export class EntityManager implements MobWorld {
   }
 
   // ---- MobWorld -----------------------------------------------------------
+
+  /**
+   * Source: MobSensing.hasLineOfSight (ClipContext.Block.COLLIDER, Fluid.NONE).
+   * The segment is sampled every 0.25 blocks, which cannot skip a collision shape
+   * (the thinnest block collider is a 1/16 slab edge, but pane/fence colliders are
+   * >= 0.25 and neighbours are checked on every step).
+   */
+  hasLineOfSight(ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
+    const dx = bx - ax, dy = by - ay, dz = bz - az;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-6) return true;
+    const steps = Math.ceil(len / 0.25);
+    const level = this.level;
+    let px = Math.floor(ax), py = Math.floor(ay), pz = Math.floor(az);
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const x = Math.floor(ax + dx * t);
+      const y = Math.floor(ay + dy * t);
+      const z = Math.floor(az + dz * t);
+      if (x === px && y === py && z === pz) continue;
+      px = x; py = y; pz = z;
+      const state = level.getBlockState(x, y, z);
+      if (state !== 0 && level.mc.collision(state).length > 0) return false;
+    }
+    return true;
+  }
 
   getPlayer(): Targetable | null { return this.playerTarget; }
   getPlayerGameMode(): string { return this.playerGameModeProvider?.() ?? 'survival'; }
@@ -289,6 +323,7 @@ export class EntityManager implements MobWorld {
     const p = this.playerTarget;
     const px = p ? p.x : 0, py = p ? p.y : 0, pz = p ? p.z : 0;
     const despawn2 = this.despawnDistance * this.despawnDistance;
+    const sim2 = this.simulationDistance * this.simulationDistance;
     const cullByChunk = this.activeChunks.size > 0;
 
     for (let i = 0; i < this.entities.length; i++) {
@@ -303,6 +338,9 @@ export class EntityManager implements MobWorld {
         this.persistentCullHandler?.(e);
         e.remove(); continue;
       }
+      // Outside the simulation distance: no AI/physics/age (vanilla does not tick
+      // entities in non-simulated chunks either).
+      if (p && e.distanceToSqr(px, py, pz) > sim2) continue;
       e.tick();
     }
 

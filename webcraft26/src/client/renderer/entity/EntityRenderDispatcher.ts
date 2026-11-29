@@ -426,7 +426,10 @@ export class EntityRenderDispatcher {
       yaw: number; yRotO: number; pitch: number; xRotO: number;
       yBodyRot: number; yBodyRotO: number; yHeadRot: number; yHeadRotO: number;
     };
-    const bodyRot = 180 + yawDeg;
+    // LivingEntityRenderer applies RY(180 - bodyRot); the preview camera sits at +Z looking
+    // toward -Z, so bodyRot = yawDeg turns the model's front (-Z) toward the camera. The old
+    // `180 + yawDeg` (copied from the vanilla GUI's R_Z(180) camera) showed Steve's back.
+    const bodyRot = yawDeg;
     entity.yaw = bodyRot;              // fallback when yBodyRot is absent
     stub.yRotO = bodyRot;
     stub.yBodyRot = bodyRot;
@@ -549,7 +552,8 @@ export class EntityRenderDispatcher {
 
     // Mob held items: the real item model (ItemInHandLayer), drawn right after the
     // batched entity pass because it needs the arm matrices captured during it.
-    if (this.heldItems !== null && this.heldCount > 0) {
+    // Always run the pass (even with zero hands) so its per-frame counters reset.
+    if (this.heldItems !== null) {
       this.heldItems.render(
         this.heldEntities, this.heldMatrices, this.heldCount,
         viewProj, camera, partialTick, this.worldItemFog, this.renderDistance,

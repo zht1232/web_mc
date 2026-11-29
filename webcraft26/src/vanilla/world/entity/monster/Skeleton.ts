@@ -41,11 +41,15 @@ export class Skeleton extends Monster {
     const arrow = new Arrow(this.level, this.x, this.getEyeY() - 0.1, this.z);
     arrow.owner = this;
     const dx = target.getX() - this.x;
-    const dy = (target.getY() + target.getHeight() * 0.5) - arrow.y;
     const dz = target.getZ() - this.z;
-    const len = Math.hypot(dx, dy, dz) || 1;
+    // AbstractSkeleton.performRangedAttack: aim at target.getY(1/3) and add horizontal
+    // distance * 0.2 so an arrow still reaches a target 10+ blocks away.
+    const dy = (target.getY() + target.getHeight() / 3) - arrow.y;
+    const horizontal = Math.hypot(dx, dz) || 1;
+    const aimY = dy + horizontal * 0.2;
+    const len = Math.hypot(dx, aimY, dz) || 1;
     const s = 1.6;
-    arrow.shoot((dx / len) * s, (dy / len) * s + 0.05, (dz / len) * s);
+    arrow.shoot((dx / len) * s, (aimY / len) * s, (dz / len) * s);
     world.spawnEntity(arrow);
   }
 }

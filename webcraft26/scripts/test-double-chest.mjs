@@ -49,6 +49,10 @@ try {
     m.openBlockContainer('chest', x, y, z);
     const menu = m.blockContainers.get(`chest@${x},${y},${z}`);
     const c = menu.container;
+    // The GUI must use the menu's row count (6), not the default 3: 54 chest + 36 player slots.
+    const screen = m.screens.current;
+    const screenRows = screen?.rows ?? -1;
+    const screenSlots = screen?.slots?.length ?? -1;
     c.setItem(0, stack('diamond', 64));
     c.setItem(1, stack('stone', 64));
     c.setItem(26, stack('emerald', 64));
@@ -56,9 +60,11 @@ try {
     c.setItem(53, stack('redstone', 64));
     m.screens?.close?.();
     m.updateNeighbors(x - 1, y, z);
-    return { x, y, z, size: c.getContainerSize() };
+    return { x, y, z, size: c.getContainerSize(), screenRows, screenSlots };
   }, stage);
   check('adjacent chests open as one 54-slot inventory', setup.size === 54, setup);
+  check('the double-chest screen lays out 6 rows and all 90 slots',
+    setup.screenRows === 6 && setup.screenSlots === 90, setup);
   await waitTicks(page, 4);
   const signalBefore = await ev((p) => window.__mc.redstone.comparatorOutputAt(p.x - 1, p.y, p.z), setup);
   check('the double chest drives its comparator', signalBefore > 0, { signalBefore });
@@ -142,6 +148,42 @@ try {
     return { size: c.getContainerSize(), filled };
   }, setup);
   check('the surviving chest is a single empty 27-slot chest', left.size === 27 && left.filled === 0, left);
+
+  // East/west facing: the pair sits along Z. Breaking after the block was set to air must
+  // still use the pre-break facing (otherwise the partner is searched along X and its
+  // record survives, duplicating items when that half is opened later).
+  const east = await ev(async (s) => {
+    const m = window.__mc;
+    const mod = await import('/src/vanilla/world/item/ItemStack.ts');
+    const stack = (name, count) => new mod.ItemStack(m.survival.registry.byName(name), count);
+    const x = s.x - 4, y = s.floorY, z = s.z + 3;
+    const chest = m.mc.stateOf('chest', { facing: 'east' });
+    m.level.setBlockState(x, y, z, chest);
+    m.level.setBlockState(x, y, z + 1, chest);
+    for (const [zz, name] of [[z, 'diamond'], [z + 1, 'emerald']]) {
+      const chunk = m.level.getChunk(x >> 4, zz >> 4);
+      chunk.addBlockEntity(x & 15, y, zz & 15, {
+        type: 'minecraft:chest',
+        data: { items: [m.stackData(stack(name, 1), 0)] },
+      });
+    }
+    const state = m.level.getBlockState(x, y, z);
+    m.level.setBlockState(x, y, z, 0);
+    m.breakEffects(state, x, y, z);
+    const records = [z, z + 1].map((zz) => {
+      const chunk = m.level.getChunk(x >> 4, zz >> 4);
+      return chunk?.getBlockEntity(x & 15, y, zz & 15) ?? null;
+    });
+    return { records };
+  }, stage);
+  await waitTicks(page, 2);
+  const eastDrops = await ev(() => window.__mc.entityManager.getEntities()
+    .filter((e) => e.getTypeName() === 'item')
+    .map((e) => e.getItem().item?.name ?? ''));
+  check('breaking one half of an east-facing pair clears both records',
+    east.records[0] === null && east.records[1] === null, east);
+  check('both halves of the east-facing pair drop their items',
+    eastDrops.includes('diamond') && eastDrops.includes('emerald'), eastDrops);
 
   check('no page errors', errors.length === 0, errors.slice(0, 3));
 } finally {

@@ -407,8 +407,11 @@ check('10. village houses contain beds/job sites and the well plaza has a bell',
         }
       }
       console.log(`      village chunk ${cx},${cz}: bells=${counts.bell} beds=${counts.beds} stations=${counts.stations}`);
-      if (counts.beds < 2) return `only ${counts.beds} bed blocks in the village`;
-      if (counts.stations < 1) return 'no job site block in the village';
+      // The generator is deterministic for this seed: pin the exact POI counts that
+      // STATUS.md reports (1 bell / 8 beds / 4 job sites) instead of a loose lower bound.
+      if (counts.bell !== 1) return `expected 1 bell block, got ${counts.bell}`;
+      if (counts.beds !== 8) return `expected 8 bed blocks, got ${counts.beds}`;
+      if (counts.stations !== 4) return `expected 4 job site blocks, got ${counts.stations}`;
       return true;
     }
   }

@@ -5,6 +5,7 @@
 
 import { Goal, GoalFlag } from './Goal.js';
 import type { Mob } from '../../Mob.js';
+import type { Targetable } from '../../Entity.js';
 
 export class RangedBowAttackGoal extends Goal {
   private attackTime = 0;
@@ -26,8 +27,19 @@ export class RangedBowAttackGoal extends Goal {
   start(): void {
     // Vanilla RangedBowAttackGoal.start: the skeleton only raises the bow while aggressive.
     this.mob.setAggressive(true);
-    this.attackTime = 0;
+    // 20 ticks of drawing before the first arrow (BowItem.getPowerForTime(20) = full charge).
+    this.attackTime = 20;
     this.strafeTime = 0;
+  }
+
+  /** MobSensing.hasLineOfSight from the eye to the target's centre (wrappers may omit it). */
+  private canSee(t: Targetable): boolean {
+    const world = this.mob.getWorld();
+    if (typeof world?.hasLineOfSight !== 'function') return true;
+    return world.hasLineOfSight(
+      this.mob.x, this.mob.getEyeY(), this.mob.z,
+      t.getX(), t.getY() + t.getHeight() * 0.5, t.getZ(),
+    );
   }
 
   requiresUpdateEveryTick(): boolean { return true; }
@@ -47,7 +59,7 @@ export class RangedBowAttackGoal extends Goal {
     const dx = t.getX() - this.mob.x, dz = t.getZ() - this.mob.z;
     const dist = Math.hypot(dx, dz) || 1;
 
-    if (this.attackTime <= 0 && dist < 16) {
+    if (this.attackTime <= 0 && dist < 16 && this.canSee(t)) {
       this.mob.rangedAttack(t);
       this.attackTime = 20 + r.nextInt(20);
     }

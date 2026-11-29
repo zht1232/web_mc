@@ -26,9 +26,8 @@ The single-player core loop is playable and covered by automated tests:
 - WebGL2 renderer with smooth lighting, sun shadows (PCF), HDR/bloom, SSAO, TAA,
   water, weather, particles and a first-person hand
 
-This is **not** full parity yet. Missing areas include villagers/trading, advancements,
-the Nether and the End, vanilla structure templates, minecarts, and several rendering
-details. The authoritative gap list is
+This is **not** full parity yet. Missing areas include the Nether and the End, vanilla
+structure templates, and several rendering details. The authoritative gap list is
 [`webcraft26/REPORTS/STATUS.md`](webcraft26/REPORTS/STATUS.md).
 
 ## Quick start

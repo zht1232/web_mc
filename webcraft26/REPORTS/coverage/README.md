@@ -31,7 +31,7 @@ npx tsx scripts/parity/dump-density.mts 12345 final_density REPORTS/coverage/par
 node scripts/parity/compare-parity.mjs <java-or-horizon.json> REPORTS/coverage/parity/rng-webcraft-seed12345.json
 ```
 
-## 当前基线（2026-11-21）
+## 历史基线（2026-11-21，已被后续提交超越；当前缺口以 REPORTS/STATUS.md 为准）
 
 - 功能清单：本项目 158 个 EntityType / 29 个 mob 工厂 / 22 个 screen / 26 个 feature / 959 个音效；
   Horizon 75 个 crate / 6,218 个 `.rs` / 90 个 Species / 83 个 worldgen 模块 / 995 个测试文件。

@@ -74,8 +74,8 @@ npx tsx scripts/test-mesher.mts               # 区块网格 64 项
 npx tsx scripts/_test-runjump.mts             # 跑跳物理
 node scripts/smoke.mjs                        # 19 场景浏览器冒烟
 node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/death/shadow）
-npx tsx scripts/test-structure-templates.mts  # 结构模板：解析/旋转/村庄接入/跨区块/确定性 13 项
-node scripts/test-village-structures.mjs      # 浏览器：模板包加载 + worker 生成原版房屋 6 项
+npx tsx scripts/test-structure-templates.mts  # 原版 jigsaw 村庄：模板/拼装/跨区块/确定性 20 项
+node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + worker 实机村庄 7 项
 ```
 
 实机调试：`window.__mc` 是 `Game` 实例；`?perf=0` 关性能采样，`?perf=20` 开面板。
@@ -165,7 +165,7 @@ node scripts/test-village-structures.mjs      # 浏览器：模板包加载 + wo
 |---|---|---|
 | 密度噪声地形 / 生物群系 / 含水层 / 地表规则 | ✅ | `NoiseChunkGenerator` |
 | 树木/花草/矿/湖/甘蔗等 feature | ✅ | `features/` 22 种 |
-| 村庄 | ✅ | 2026-11-29 起平原村庄的房屋/农田/畜栏/路灯使用原版 NBT 模板（`public/mc/structures`，本机 jar 导入）；井/钟/道路仍为程序化，未做 jigsaw 街道拼接。模板缺失时自动回退到程序化房屋 |
+| 村庄 | ✅ | 2026-11-29：原版 **jigsaw 管线**移植（structure set 随机分布 + 5 种村庄按权重抽取 + template pool/processor/BFS 拼装），城镇中心/街道/房屋/农田/广场全部来自 jar 内 478 个 NBT；模板缺失时回退程序化村庄。结构自带实体与 feature 装饰（树/花/干草堆）未物化 |
 | 下界/末地/要塞/矿洞 | ❌ | 只有主世界 |
 | 存档 | ✅ | IndexedDB 自定义分块存储；支持 `.mca` 区域导入/导出 |
 | 存档写入安全 | ✅ | 2026-11-28 修审阅 P1：批量写入成功后才清除脏标记/登记已保存（失败批次下次重试，写入期间新增的 section 保持脏）；未激活区块不再被空实体列表覆盖；玩家存档覆盖 0–42 槽（盔甲/副手/鞍）；流浪商人报价与使用次数写入区块记录；村民/驯服宠物改为世界级快照（卸载前快照、回载时重生、死亡时清除），离开区块再保存不再丢失 |
@@ -241,7 +241,7 @@ node scripts/test-village-structures.mjs      # 浏览器：模板包加载 + wo
 8. ~~夜间怪物装备/掉落表与自然生成权重对齐~~ ✅ 已完成原版护甲分布/武器/副手与玩家击杀稀有掉落（僵尸铁锭·胡萝卜·马铃薯、溺尸铜锭、凋灵骷髅头）；自然生成权重本就来自 vanilla `worldgen.json` 的 biome spawners。
 
 **P2（长尾一致性）**
-9. 村庄结构换成原版模板/更接近的拼片（已补床/工作站点/钟）；矿洞/要塞。
+9. ~~村庄结构换成原版模板/更接近的拼片~~ ✅ 2026-11-29 原版 jigsaw 管线（房屋/街道/广场/农田全 NBT）；剩余：结构实体（村民/动物/铁傀儡）物化、矿洞/要塞。
 10. 粒子表全量对齐；音乐曲目表。
 11. 生物群系/地形边界与 26.2 逐种子对比。
 
@@ -634,33 +634,49 @@ node scripts/test-village-structures.mjs      # 浏览器：模板包加载 + wo
 - 剩余：创造背包打开时 `icons` 27.5ms/帧、4176 次绘制，需要缓存/按页绘制；字体（26.2 jar 的
   unifont provider 为空，CJK 仍走系统字体，需要引入像素中文字体）；附魔光效（GUI 图标无 foil 层）。
 
-### 结构模板与村庄 NBT（2026-11-29）
+### 原版 jigsaw 村庄与结构模板（2026-11-29）
 
-- 资源导入：新增 `scripts/build-structures.mjs`（无依赖的最小 zip 读取器：EOCD + 中央目录 +
-  `inflateRawSync`），从本机 client jar 的 `data/minecraft/structure/village/plains/**` 提取
-  104 个 NBT（187 KB）到 `public/mc/structures/`，并写 `index.json` 分组：
-  houses 28 / farms 2 / pens 3 / lamps 1（排除僵尸村、meeting_point、accessory 与街道）。
-  生成物仍被 gitignore，已接入 `npm run assets` 末尾。
-- `StructureTemplate.ts`：解析 NBT 的 size/palette/blocks；air、structure_void 丢弃；
-  `minecraft:jigsaw` 用方块 NBT 的 `final_state`（并按旋转变换属性）替换，生成世界里不再
-  出现 jigsaw 方块；palette 预解析成 4 个旋转对应的状态表。旋转按原版
-  `Rotation` 的坐标映射，同时变换 `facing`、`axis`、`rotation`(0–15) 以及
-  fence/pane/wall 的 north/east/south/west 连接布尔值。入口方向取自
-  `building_entrance` jigsaw 的 orientation（平原模板均为 west）。
-- 村庄接入：`VillageGenerator` 在模板包存在时用原版房屋/农田/畜栏/路灯替换手写件，
-  按“入口朝向水井”选择旋转，并用旋转后的实际 footprint 预留地块；重叠或落入水中的候选
-  最多重试 3 次（原版 jigsaw 同样会多次尝试）。放置时只对“落地列”清空 template 高度内的
-  地形（屋檐列保留原地形，不在房周挖沟），再从最低方块向下用泥土补地基（最多 8 格）。
-  模板包缺失时仍走原程序化路径，旧的 pinned 测试（1 钟/8 床/4 站点、井圈完整）不变。
-- 接线：`Game` 和 `chunk.worker` 都在创建 `NoiseChunkGenerator` 前加载模板包
-  （第 6 个构造参数）；worker 用同一套模板生成，主线程同步生成/测试可传 null。
-- 验证：`tsc` 0；新增 `test-structure-templates` 13 项全过（解析、90° 旋转位姿/朝向、
-  入口朝向、生成区块含 white_bed/wall_torch/glass_pane、0 jigsaw、跨区块一致、确定性）；
-  新增浏览器 `test-village-structures` 6/6（主线程 28 房屋模板、4 个 worker 无回退、
-  村庄 (-670,-541) 生成原版房屋、无未知方块警告）；截图 `shots/diag/village-templates.png`；
+- 资源导入：`scripts/build-structures.mjs`（无依赖的最小 zip 读取器：EOCD + 中央目录 +
+  `inflateRawSync`）直接读 jar 内的 `data/minecraft/worldgen/template_pool/village/**/*.json`，
+  自动收集 5 种村庄所有 element location，共提取 **478 个 NBT（751 KB）**到
+  `public/mc/structures/`（含房屋、街道、广场、动物/村民/铁傀儡模板）；同时解析
+  `has_structure/village_*` 生物群系标签写入 `index.json`。生成物仍被 gitignore，
+  已接入 `npm run assets` 末尾。
+- `StructureTemplate.ts`：解析 size/palette/blocks/entities（实体暂存不用）；air 丢弃
+  （村庄全是 legacy_single，原版 `BlockIgnoreProcessor.STRUCTURE_AND_AIR` 同样跳过空气）；
+  保留 `minecraft:jigsaw` 方块及其 name/pool/target/joint/priority/`final_state`，并保存每个
+  旋转下的属性变换（facing、axis、sign rotation、栅栏连接位、jigsaw `orientation`）。
+  坐标严格采用原版 `StructureTemplate.transform`（pivot 0）：
+  CW90 `(x,z)->(-z,x)`、180 `(-x,-z)`、CCW90 `(z,-x)`，包围盒/连接点/piece 位置因此与 Java 一致。
+- 新 `jigsaw/` 移植：
+  - `JigsawPools.ts`：`StructureTemplatePool` 权重展开、`Util.shuffle`（Fisher-Yates）、
+    fallback、`getMaxSize`、single/legacy/list/feature/empty 五种元素。
+  - `Processors.ts`：`BlockIgnoreProcessor`、`JigsawReplacementProcessor`（jigsaw→final_state，
+    structure_void 丢弃）、`RuleProcessor`（always_true / block_match / random_block_match，
+    随机数以 `Mth.getSeed(worldPos)` 为种子逐方块重建）、`GravityProcessor`
+    （WORLD_SURFACE 高度 + offset，terrain_matching 投影使用 -1）。
+  - `JigsawPlacement.ts`：逐行移植 `addPieces`/`Placer`——起始 rotation/pool 抽取、
+    `getShuffledJigsawBlocks`（洗牌后按 selection_priority 稳定降序）、`canAttach`
+    （front 相对、top 或 rollable、target 名字）、扩展 hack、free-space 判定
+    （AABB deflate 0.25）、max_depth/max_distance、优先级队列，以及 rigid 与
+    terrain_matching 的 Y 规则。
+- 放置流程：`RandomSpreadPlacement` 改用**原版 LegacyRandomSource 的 WorldgenRandom**
+  （此前用的 Xoroshiro 后备与 Java 不符）；村庄 set 按权重无放回抽取
+  （`setLargeFeatureSeed(seed,cx,cz)`），拼装完成后再按 `start pool` 生物群系标签校验，
+  与 `Structure.findValidGenerationPoint` 的顺序一致。生成时只物化与当前区块相交的 piece，
+  processor 顺序 = legacy air ignore → jigsaw replacement → 元素 rule → 投影 gravity，
+  写入前统一旋转状态。beard_thin 地形适配用近似实现：只对“落地列”（模板最低方块在底两层）
+  先清空内部再铺块，最后向下补泥土地基（最多 12 格），屋檐列保留原地形。
+- 接线：`Game` 与 `chunk.worker` 加载 `StructureAssets`（模板 + biomeTags）并传入
+  `NoiseChunkGenerator` 第 6 个构造参数；缺失时回退到原程序化村庄（原模板桥接路径已删除）。
+- 验证：`tsc` 0；`test-structure-templates` **20/20**（478 模板、旋转/包围盒/最低列、
+  CW90 映射、城镇中心/47 街道/8 房屋、8 床/玻璃/壁火把/1 钟/0 jigsaw、跨区块 60 采样 0 缺失、
+  确定性）；浏览器 `test-village-structures` **7/7**（jigsaw 生成器 + 4 worker 无回退、
+  村庄 (-672,-666) 实机计数、截图 `shots/diag/village-templates.png`）；
   回归 `test-worldgen` 10/10、`test-structures` 5/5。
-- 剩余：未实现 jigsaw 街道/广场拼接（井、钟、道路仍是程序化）；其他结构族（沙漠神殿、
-  要塞、远古城市等）尚未接入；没有 beardifier 地形整平与结构方块实体（箱子战利品表）。
+- 剩余：结构自带的实体（村民/猫/铁傀儡/动物）与 feature 装饰（树/花/干草堆）尚未物化；
+  没有 beardifier 与结构方块实体（箱子战利品）；布局构建约 0.5 s/村（高度查询用快速近似，
+  极端悬垂地形可能偏差几格），区块物化约 10–15 ms；其他结构族（矿井/要塞/远古城市等）未接入。
 
 ### 评审修复（2026-11-28，jury 第 1 轮）
 

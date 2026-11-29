@@ -19,7 +19,7 @@
 
 import { MinecraftData } from '../../vanilla/world/level/block/state/BlockState.js';
 import { loadWorldgenData, NoiseChunkGenerator } from '../../vanilla/world/level/levelgen/NoiseChunkGenerator.js';
-import { loadVillageTemplates } from '../../vanilla/world/level/levelgen/structure/StructureTemplate.js';
+import { loadStructureAssets } from '../../vanilla/world/level/levelgen/structure/StructureTemplate.js';
 import { LevelChunk, SECTION_VOLUME } from '../../vanilla/world/level/chunk/LevelChunk.js';
 
 const MIN_Y = -64;
@@ -47,8 +47,8 @@ function ensureLoaded(base: string, seed: bigint): Promise<void> {
       ]);
       mc = blocks;
       // Village pieces come from the generated NBT pack; null falls back to procedural pieces.
-      const templates = await loadVillageTemplates(base, blocks);
-      generator = new NoiseChunkGenerator(blocks, worldgen, seed, 'overworld', true, templates);
+      const structureAssets = await loadStructureAssets(base, blocks);
+      generator = new NoiseChunkGenerator(blocks, worldgen, seed, 'overworld', true, structureAssets);
     })();
     // a failed load must not poison the worker forever
     loading.catch(() => { loading = null; });

@@ -1,13 +1,15 @@
-// Node test for the vanilla structure template pipeline:
+// Node test for the vanilla jigsaw village pipeline:
 //
 //   npx tsx scripts/test-structure-templates.mts
 //
 // Requires public/mc/structures (node scripts/build-structures.mjs). Verifies:
-//   [1] the plains pack parses (palette -> numeric states, jigsaw -> final_state)
-//   [2] rotation sizes and property transforms follow vanilla Rotation
-//   [3] a village layout uses templated houses and keeps the entrance facing the well
-//   [4] generated chunks contain real vanilla house blocks and no jigsaw blocks
-//   [5] templated pieces spanning chunk borders are materialised consistently
+//   [1] the village template pack parses (palette states, jigsaw connectors, air skipped)
+//   [2] StructureTemplate rotation/box/lowest-column maths match the vanilla transform
+//   [3] the vanilla structure set + weighted pick + jigsaw assembly produce a real village:
+//       town centre, streets, houses and feature connectors
+//   [4] generated chunks contain the vanilla pieces (coloured beds, glass, wall torches,
+//       dirt paths, a meeting-point bell) and no jigsaw blocks
+//   [5] a templated house is materialised consistently across chunk borders
 //   [6] template-driven generation is deterministic
 
 import fs from 'node:fs';
@@ -18,11 +20,13 @@ import { fileURLToPath } from 'node:url';
 import { MinecraftData } from '../src/vanilla/world/level/block/state/BlockState.ts';
 import { LevelChunk } from '../src/vanilla/world/level/chunk/LevelChunk.ts';
 import { NoiseChunkGenerator, type WorldgenData } from '../src/vanilla/world/level/levelgen/NoiseChunkGenerator.ts';
-import { VILLAGE_PLACEMENT, structureRandom } from '../src/vanilla/world/level/levelgen/structure/RandomSpreadPlacement.ts';
 import {
-  StructureTemplate, VillageTemplates, type VillageTemplateGroups,
+  StructureTemplate, rotateState, type StructureAssets,
 } from '../src/vanilla/world/level/levelgen/structure/StructureTemplate.ts';
-import { VillageGenerator } from '../src/vanilla/world/level/levelgen/structure/VillageGenerator.ts';
+import {
+  JigsawVillageGenerator, extractJigsawData,
+} from '../src/vanilla/world/level/levelgen/structure/JigsawVillageGenerator.ts';
+import { RandomSpreadPlacement, StructureRandom } from '../src/vanilla/world/level/levelgen/structure/RandomSpreadPlacement.ts';
 import { read } from '../src/vanilla/nbt/NbtIo.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -53,13 +57,14 @@ const data = JSON.parse(fs.readFileSync(path.join(root, 'public/mc/worldgen.json
 const tagsJson = JSON.parse(fs.readFileSync(path.join(root, 'public/mc/tags.json'), 'utf8'));
 (data as { blockTags?: Record<string, string[]> }).blockTags = (tagsJson.block as Record<string, string[]>) ?? {};
 
-const index = JSON.parse(fs.readFileSync(path.join(STRUCT_DIR, 'index.json'), 'utf8')) as { groups: VillageTemplateGroups };
-const byName = new Map<string, StructureTemplate>();
-for (const name of new Set(Object.values(index.groups).flat())) {
-  const file = path.join(STRUCT_DIR, `${name}.nbt`);
-  byName.set(name, StructureTemplate.fromNbt(name, read(zlib.gunzipSync(fs.readFileSync(file))), mc));
+const index = JSON.parse(fs.readFileSync(path.join(STRUCT_DIR, 'index.json'), 'utf8')) as {
+  templates: string[]; biomeTags: Record<string, string[]>;
+};
+const templates = new Map<string, StructureTemplate>();
+for (const name of index.templates) {
+  templates.set(name, StructureTemplate.fromNbt(name, read(zlib.gunzipSync(fs.readFileSync(path.join(STRUCT_DIR, name + '.nbt')))), mc));
 }
-const templates = new VillageTemplates(index.groups, [...byName.values()]);
+const assets: StructureAssets = { templates, biomeTags: index.biomeTags, count: templates.size };
 
 const nameOf = new Array<string>(mc.stateCount);
 for (let s = 0; s < mc.stateCount; s++) nameOf[s] = mc.blockOf(s).name;
@@ -67,165 +72,172 @@ for (let s = 0; s < mc.stateCount; s++) nameOf[s] = mc.blockOf(s).name;
 // ------------------------------------------------------------------ [1] parsing
 
 {
-  const small = byName.get('village/plains/houses/plains_small_house_1');
-  check('small house parsed', !!small && small.size[0] === 7 && small.size[1] === 7 && small.size[2] === 7,
-    small ? `size=${small.size}` : 'missing');
-  check('small house entrance faces west', small?.front === 'west', String(small?.front));
-  check('template pack usable', templates.groups.houses.length >= 20 && !templates.empty,
-    `houses=${templates.groups.houses.length} farms=${templates.groups.farms.length} pens=${templates.groups.pens.length}`);
-
-  // placing must never emit jigsaw blocks (they are replaced by their final_state)
-  let jigsawBlocks = 0;
-  for (const tpl of byName.values()) {
-    tpl.place((x, y, z, state) => {
-      if (nameOf[state] === 'jigsaw') jigsawBlocks++;
-    }, 0, 0, 0, 0);
+  check('village template pack extracted', templates.size === 478, `templates=${templates.size}`);
+  const house = templates.get('village/plains/houses/plains_small_house_1');
+  check('small house parsed', !!house && house.size[0] === 7 && house.size[1] === 7 && house.size[2] === 7,
+    house ? `size=${house.size} blocks=${house.blocks.length} jigsaws=${house.jigsaws.length}` : 'missing');
+  check('jigsaw connectors carry pool/target', !!house && house.jigsaws.length >= 2
+    && house.jigsaws.every((j) => j.pool.startsWith('minecraft:') && j.target.startsWith('minecraft:')),
+    house ? house.jigsaws.map((j) => `${j.name}->${j.target}`).join(' ') : '');
+  let airBlocks = 0;
+  for (const tpl of templates.values()) {
+    for (const b of tpl.blocks) if (nameOf[tpl.paletteStates[b.palette]] === 'air') airBlocks++;
   }
-  check('no jigsaw blocks survive placement', jigsawBlocks === 0, `count=${jigsawBlocks}`);
+  check('air cells are not stored as blocks', airBlocks === 0, `air=${airBlocks}`);
+  check('village biome tags resolved',
+    (index.biomeTags['#minecraft:has_structure/village_plains'] ?? []).length >= 1,
+    JSON.stringify(index.biomeTags['#minecraft:has_structure/village_plains'] ?? []));
 }
 
-// ------------------------------------------------------------------ [2] rotation
+// ------------------------------------------------------------------ [2] rotation / geometry
 
 {
-  const farm = byName.get('village/plains/houses/plains_small_farm_1')!;
-  const r0 = farm.rotatedSize(0);
-  const r1 = farm.rotatedSize(1);
-  check('farm footprint swaps on a quarter turn',
-    r0[0] === 7 && r0[1] === 9 && r1[0] === 9 && r1[1] === 7,
-    `r0=${r0} r1=${r1}`);
-
-  const house = byName.get('village/plains/houses/plains_small_house_1')!;
-  const map = (rotation: number): Map<string, number> => {
-    const out = new Map<string, number>();
-    house.place((x, y, z, state) => out.set(`${x},${y},${z}`, state), 0, 0, 0, rotation);
-    return out;
-  };
-  const base = map(0);
-  const turned = map(1);
-  const [sx, , sz] = house.size;
-  const DIRS = ['north', 'east', 'south', 'west'];
-  let mismatches = 0;
-  let torches = 0;
-  for (const [key, state] of base) {
-    const [x, y, z] = key.split(',').map(Number);
-    const rotatedState = turned.get(`${sz - 1 - z},${y},${x}`);
-    if (rotatedState === undefined) { mismatches++; continue; }
-    if (nameOf[rotatedState] !== nameOf[state]) { mismatches++; continue; }
-    const facing = mc.getProp(state, 'facing');
-    if (facing && DIRS.includes(facing)) {
-      if (nameOf[state] === 'wall_torch') torches++;
-      if (mc.getProp(rotatedState, 'facing') !== DIRS[(DIRS.indexOf(facing) + 1) % 4]) mismatches++;
-    }
+  const house = templates.get('village/plains/houses/plains_small_house_1')!;
+  const [ax, , az] = StructureTemplate.transform(2, 0, 3, 1);
+  check('CLOCKWISE_90 maps (x,z) to (-z,x)', ax === -3 && az === 2, `got ${ax},${az}`);
+  const box0 = house.getBoundingBox({ x: 10, y: 5, z: 10 }, 0);
+  const box1 = house.getBoundingBox({ x: 10, y: 5, z: 10 }, 1);
+  check('bounding boxes rotate around the piece position',
+    box0.minX === 10 && box0.maxX === 16 && box1.minX === 4 && box1.maxX === 10
+    && box1.minZ === 10 && box1.maxZ === 16,
+    `${JSON.stringify(box0)} ${JSON.stringify(box1)}`);
+  const lowest = house.lowestByColumn(0);
+  check('lowest-by-column covers the house footprint', lowest.size === 5 * 5 || lowest.size === 7 * 7,
+    `columns=${lowest.size}`);
+  const cache = new Map<number, Int32Array>();
+  const torch = house.blocks.find((b) => nameOf[house.paletteStates[b.palette]] === 'wall_torch');
+  if (torch) {
+    const west = house.paletteStates[torch.palette];
+    const north = rotateState(mc, cache, west, 1);
+    check('wall torches rotate their facing', mc.getProp(west, 'facing') === 'west' && mc.getProp(north, 'facing') === 'north',
+      `${mc.getProp(west, 'facing')} -> ${mc.getProp(north, 'facing')}`);
+  } else {
+    check('wall torches rotate their facing', false, 'no wall_torch in the template');
   }
-  check('CLOCKWISE_90 maps every block and its facing', mismatches === 0 && torches > 0,
-    `mismatches=${mismatches} torches=${torches}`);
 }
 
-// ------------------------------------------------------------------ [3] village layout
+// ------------------------------------------------------------------ [3] jigsaw layout
 
 const SEED = 0x2602c0den;
-const gen = new NoiseChunkGenerator(mc, data, SEED, 'overworld', true, templates);
-const village = new VillageGenerator(mc, gen.seaLevelY, -64, 320, templates);
-const heightAt = (x: number, z: number): number => gen.computeExactSurfaceHeight(x, z);
-const biomeAt = (x: number, y: number, z: number): string => gen.biomeName(gen.getBiome(x, y, z));
+const probe = new NoiseChunkGenerator(mc, data, SEED, 'overworld', false);
+const jigsaw = new JigsawVillageGenerator(
+  mc, extractJigsawData(data as unknown as Record<string, unknown>), assets, SEED, -64, 320,
+  (x, z) => probe.computeSurfaceHeightFast(x, z) + 1,
+  (x, y, z) => probe.biomeName(probe.getBiome(x, y, z)),
+);
 
-let layout = null as ReturnType<VillageGenerator['layoutFor']>;
-let originChunk: { x: number; z: number } | null = null;
+const placement = new RandomSpreadPlacement(34, 8, 10387312);
+let layout: ReturnType<JigsawVillageGenerator['layoutFor']> = null;
+let origin: { x: number; z: number } | null = null;
 outer:
 for (let gx = -20; gx <= 20; gx++) {
   for (let gz = -20; gz <= 20; gz++) {
-    const c = VILLAGE_PLACEMENT.potentialChunk(SEED, gx * 34, gz * 34, structureRandom());
-    const l = village.layoutFor(SEED, c.x, c.z, heightAt, biomeAt);
-    if (l && l.pieces.length > 3 && biomeAt(l.originX, l.anchorY + 1, l.originZ).includes('plains')) {
-      layout = l;
-      originChunk = c;
+    const candidate = placement.potentialChunk(SEED, gx * 34, gz * 34, new StructureRandom());
+    const candidateLayout = jigsaw.layoutFor(candidate.x, candidate.z);
+    if (!candidateLayout) continue;
+    const groups = candidateLayout.pieces.map((p) => p.element.parts[0]?.template.name ?? p.element.kind);
+    if (groups.some((n) => n.includes('/town_centers/')) && groups.filter((n) => n.includes('/houses/')).length >= 4) {
+      layout = candidateLayout;
+      origin = candidate;
       break outer;
     }
   }
 }
-check('plains village layout found', !!layout, layout && originChunk
-  ? `origin chunk (${originChunk.x},${originChunk.z}) pieces=${layout.pieces.length} y=${layout.anchorY}`
+check('vanilla jigsaw village assembled', !!layout, layout && origin
+  ? `${layout.structureId} origin ${origin.x},${origin.z} y=${layout.anchorY} pieces=${layout.pieces.length}`
   : 'none');
-if (!layout || !originChunk) process.exit(1);
+if (!layout || !origin) process.exit(1);
 
-const housePieces = layout.pieces.filter((p) => p.kind === 'house' && p.template);
-check('houses come from the vanilla template pack', housePieces.length > 0, `templated houses=${housePieces.length}`);
-console.log('      pieces: ' + layout.pieces.filter((p) => p.kind !== 'path')
-  .map((p) => p.kind === 'house' || p.kind === 'farm' || p.kind === 'pen'
-    ? `${p.kind}:${(p as { template?: string }).template ?? 'procedural'}`
-    : p.kind).join(' '));
+const partNames = layout.pieces.map((p) => p.element.parts[0]?.template.name ?? p.element.kind);
+const countMatching = (fragment: string): number => partNames.filter((n) => n.includes(fragment)).length;
+check('layout has the town centre', countMatching('/town_centers/') === 1, `count=${countMatching('/town_centers/')}`);
+check('layout has streets and houses', countMatching('/streets/') > 5 && countMatching('/houses/') >= 4,
+  `streets=${countMatching('/streets/')} houses=${countMatching('/houses/')}`);
+check('layout includes feature connectors (decor)', partNames.some((n) => n === 'feature'),
+  `feature=${countMatching('feature')}`);
+const signature = (l: NonNullable<typeof layout>): string => JSON.stringify(l.pieces.map((p) => ({
+  name: p.element.parts[0]?.template.name ?? p.element.kind,
+  position: p.position, rotation: p.rotation, box: p.box,
+})));
+const layout2 = jigsaw.layoutFor(origin.x, origin.z);
+check('assembly is deterministic', signature(layout2!) === signature(layout), '');
 
-// The door side must face the well: the entrance rotation is derived from the plot's side.
-{
-  // facing 0 north, 1 south, 2 west, 3 east
-  const FACING_VEC = [[0, -1], [0, 1], [-1, 0], [1, 0]];
-  const bad = housePieces.filter((p) => {
-    if (p.kind !== 'house' || !p.template) return true;
-    const tpl = byName.get(p.template)!;
-    const [w, d] = tpl.rotatedSize(p.rotation ?? 0);
-    const cx = p.x0 + (w >> 1);
-    const cz = p.z0 + (d >> 1);
-    const [fx, fz] = FACING_VEC[p.facing];
-    return (layout!.originX - cx) * fx + (layout!.originZ - cz) * fz <= 0;
-  });
-  check('house entrances face the village centre', bad.length === 0, `bad=${bad.length}`);
-}
-
-// ------------------------------------------------------------------ [4]/[5] generated blocks
+// ------------------------------------------------------------------ [4]/[5] materialisation
 
 const R = 6;
-const gen2 = new NoiseChunkGenerator(mc, data, SEED, 'overworld', true, templates);
+const gen = new NoiseChunkGenerator(mc, data, SEED, 'overworld', true, assets);
 const chunks = new Map<string, LevelChunk>();
 for (let dx = -R; dx <= R; dx++) {
   for (let dz = -R; dz <= R; dz++) {
-    const chunk = new LevelChunk(originChunk.x + dx, originChunk.z + dz, -64, 384, mc);
-    gen2.generateChunk(chunk);
+    const chunk = new LevelChunk(origin.x + dx, origin.z + dz, -64, 384, mc);
+    gen.generateChunk(chunk);
     chunks.set(`${dx},${dz}`, chunk);
   }
 }
 const getBlock = (x: number, y: number, z: number): number => {
-  const chunk = chunks.get(`${Math.floor(x / 16) - originChunk!.x},${Math.floor(z / 16) - originChunk!.z}`);
+  const chunk = chunks.get(`${Math.floor(x / 16) - origin!.x},${Math.floor(z / 16) - origin!.z}`);
   if (!chunk) return -1;
   return chunk.getBlockState(((x % 16) + 16) % 16, y, ((z % 16) + 16) % 16);
 };
 
 {
-  const counts: Record<string, number> = {};
+  const counts: Record<string, number> = { beds: 0, glass_pane: 0, wall_torch: 0, bell: 0, dirt_path: 0, jigsaw: 0 };
   for (const chunk of chunks.values()) {
     for (const section of chunk.sections) {
       if (!section) continue;
       for (let i = 0; i < 4096; i++) {
         const n = nameOf[section.states.get(i)];
-        if (n === 'jigsaw' || n === 'stripped_oak_log' || n === 'white_bed' ||
-            n === 'glass_pane' || n === 'wall_torch' || n === 'oak_fence_gate') {
-          counts[n] = (counts[n] ?? 0) + 1;
-        }
+        if (n.endsWith('_bed')) counts.beds++;
+        else if (n === 'glass_pane') counts.glass_pane++;
+        else if (n === 'wall_torch') counts.wall_torch++;
+        else if (n === 'bell') counts.bell++;
+        else if (n === 'dirt_path') counts.dirt_path++;
+        else if (n === 'jigsaw') counts.jigsaw++;
       }
     }
   }
-  check('vanilla house blocks appear in generated chunks',
-    (counts['white_bed'] ?? 0) > 0 && (counts['glass_pane'] ?? 0) > 0 && (counts['wall_torch'] ?? 0) > 0,
+  check('vanilla village blocks appear in generated chunks',
+    counts.beds > 0 && counts.glass_pane > 0 && counts.wall_torch > 0 && counts.dirt_path > 10,
     JSON.stringify(counts));
-  check('no technical jigsaw blocks leak into the world', (counts['jigsaw'] ?? 0) === 0,
-    `jigsaw=${counts['jigsaw'] ?? 0}`);
+  check('meeting point bell is generated', counts.bell >= 1, `bell=${counts.bell}`);
+  check('no technical jigsaw blocks leak into the world', counts.jigsaw === 0, `jigsaw=${counts.jigsaw}`);
 }
 
-// Every block a templated house places must land in exactly the chunk that owns its position,
-// including blocks that cross a chunk border (per-chunk clipping must not drop halves).
 {
-  const firstHouse = housePieces[0];
-  if (firstHouse.kind !== 'house' || !firstHouse.template) throw new Error('no templated house piece');
-  const tpl = byName.get(firstHouse.template)!;
-  const placed: { x: number; y: number; z: number; state: number }[] = [];
-  tpl.place((x, y, z, state) => placed.push({ x, y, z, state }), firstHouse.x0, firstHouse.y, firstHouse.z0, firstHouse.rotation ?? 0);
-  const sample = placed.filter((b) => {
-    const n = nameOf[b.state];
-    return n === 'stripped_oak_log' || n === 'glass_pane' || n === 'oak_planks';
-  }).slice(0, 24);
+  // A house whose bounding box crosses at least one chunk border.
+  const rotate = (x: number, y: number, z: number, r: number): [number, number, number] =>
+    r === 1 ? [-z, y, x] : r === 2 ? [-x, y, -z] : r === 3 ? [z, y, -x] : [x, y, z];
+  const SAFE = new Set(['oak_planks', 'stripped_oak_log', 'glass_pane', 'wall_torch', 'oak_log']);
+  const cache = new Map<number, Int32Array>();
+  const houses = layout.pieces.filter((p) => (p.element.parts[0]?.template.name ?? '').includes('/houses/'));
+  let sampled = 0;
   let missing = 0;
-  for (const b of sample) if (getBlock(b.x, b.y, b.z) !== b.state) missing++;
-  check('templated house blocks are written across chunk borders',
-    sample.length > 0 && missing === 0, `sampled=${sample.length} missing=${missing}`);
+  let chunkColumns = new Set<number>();
+  for (const house of houses) {
+    const part = house.element.parts[0];
+    if (!part) continue;
+    const tpl = part.template;
+    const spansChunks = Math.floor(house.box.minX / 16) !== Math.floor(house.box.maxX / 16)
+      || Math.floor(house.box.minZ / 16) !== Math.floor(house.box.maxZ / 16);
+    if (!spansChunks) continue;
+    for (const block of tpl.blocks) {
+      const name = nameOf[tpl.paletteStates[block.palette]];
+      if (!SAFE.has(name)) continue;
+      const [dx, dy, dz] = rotate(block.x, block.y, block.z, house.rotation);
+      const x = house.position.x + dx;
+      const y = house.position.y + dy;
+      const z = house.position.z + dz;
+      const expected = rotateState(mc, cache, tpl.paletteStates[block.palette], house.rotation);
+      const got = getBlock(x, y, z);
+      sampled++;
+      if (got !== expected) missing++;
+      chunkColumns.add(Math.floor(x / 16) * 1000 + Math.floor(z / 16));
+      if (sampled >= 60) break;
+    }
+    if (sampled >= 60) break;
+  }
+  check('house blocks match the rotated template states', sampled > 0 && missing === 0, `sampled=${sampled} missing=${missing}`);
+  check('sampled house spans multiple chunks', chunkColumns.size >= 2, `chunks=${chunkColumns.size}`);
 }
 
 // ------------------------------------------------------------------ [6] determinism
@@ -244,14 +256,14 @@ const getBlock = (x: number, y: number, z: number): number => {
     }
     return h.toString(16);
   };
-  const gen3 = new NoiseChunkGenerator(mc, data, SEED, 'overworld', true, templates);
+  const gen2 = new NoiseChunkGenerator(mc, data, SEED, 'overworld', true, assets);
   const a = chunks.get('0,0')!;
-  const b = new LevelChunk(originChunk.x, originChunk.z, -64, 384, mc);
-  gen3.generateChunk(b);
+  const b = new LevelChunk(origin.x, origin.z, -64, 384, mc);
+  gen2.generateChunk(b);
   check('template-driven generation is deterministic', hashChunk(a) === hashChunk(b),
     `${hashChunk(a)} vs ${hashChunk(b)}`);
 }
 
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} FAILURES`);
-console.log(`village origin chunk: ${originChunk.x},${originChunk.z}`);
+console.log(`village origin chunk: ${origin.x},${origin.z} anchorY=${layout.anchorY}`);
 process.exit(failures === 0 ? 0 : 1);

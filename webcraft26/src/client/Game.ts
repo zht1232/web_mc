@@ -23,7 +23,7 @@ import { ItemIconAtlas } from './gui/ItemIconAtlas.js';
 import { AABB, Vec3, chunkKey } from '../vanilla/core/Geometry.js';
 import { placeBlock, survivesAt, type PlacementContext } from './interaction/Placement.js';
 import { NoiseChunkGenerator, loadWorldgenData } from '../vanilla/world/level/levelgen/NoiseChunkGenerator.js';
-import { loadVillageTemplates } from '../vanilla/world/level/levelgen/structure/StructureTemplate.js';
+import { loadStructureAssets } from '../vanilla/world/level/levelgen/structure/StructureTemplate.js';
 import { ChunkProvider } from './world/ChunkProvider.js';
 import {
   findSpawnSpot as selectSpawnSpot, refineSpawnColumn, isTreeBlock,
@@ -449,12 +449,12 @@ export class Game {
     // independent fetches + parses. Loaded one after another they cost ~900 ms of the cold boot;
     // in one Promise.all the wall time is the slowest single load (~300 ms).
     this.onStatus?.('Loading client assets', 0.15);
-    const [modelsRes, worldgen, worldData, villageTemplates, advancements, , , jukeboxSongs] = await Promise.all([
+    const [modelsRes, worldgen, worldData, structureAssets, advancements, , , jukeboxSongs] = await Promise.all([
       ModelSource.load('/mc'),
       loadWorldgenData('/mc'),
       loadWorldData('/mc'),
-      // vanilla village NBT pack (public/mc/structures, generated from the user's own jar)
-      loadVillageTemplates('/mc', this.mc),
+      // vanilla village NBT pack + biome tags (public/mc/structures, from the user's own jar)
+      loadStructureAssets('/mc', this.mc),
       AdvancementManager.load('/data'),
       VillagerTrades.load('/data'),
       WanderingTraderTrades.load('/data'),
@@ -476,7 +476,7 @@ export class Game {
     this.hud = new Hud(this.font, this.guiTextures);
 
     this.onStatus?.('Preparing world generator', 0.45);
-    this.generator = new NoiseChunkGenerator(this.mc, worldgen, this.seedBig, 'overworld', true, villageTemplates);
+    this.generator = new NoiseChunkGenerator(this.mc, worldgen, this.seedBig, 'overworld', true, structureAssets);
 
     const biomes = Object.values((worldgen as unknown as { biomes: Record<string, { id: number; name: string; temperature: number; downfall: number; effects?: Record<string, number> }> }).biomes);
     this.biomeColors = new BiomeColors(biomes.map((b) => ({ ...b, name: b.name ?? '' })));

@@ -1,8 +1,6 @@
-// Plains village generation, shaped after vanilla's jigsaw pipeline. When the structure
-// template pack is loaded (public/mc/structures, built from the user's own client jar) houses,
-// farms, animal pens and lamps are placed from the real vanilla NBT templates, rotated so the
-// entrance faces the village well. Without the pack, hand-built pieces keep the old behaviour.
-// What is vanilla either way:
+// Plains village generation, shaped after vanilla's jigsaw pipeline but with hand-built pieces
+// instead of NBT structure templates (the vanilla plains/town_centers template pack is not in
+// the browser asset set). What IS vanilla:
 //   * placement  - structure_sets/villages.json random_spread (salt 10387312, spacing 34,
 //                  separation 8) via RandomSpreadPlacement;
 //   * start      - one village per candidate chunk, anchored at the chunk centre on the surface
@@ -13,14 +11,15 @@
 //                  blocks inside its own 16x16 footprint, like vanilla's per-chunk piece fill;
 //   * adaptation - each piece clears its box, sits its floor on the local surface height and
 //                  fills the foundation down to ground (vanilla piece fillAndClear + dirt fill).
+//
+// Pieces: well, 4-6 houses, 1-2 farms, 0-1 animal pen, lamp posts, dirt paths. Paths only
+// replace natural ground (grass/dirt/sand/gravel/podzol/stone) so they never cut into houses.
 
 import { MinecraftData } from '../../block/state/BlockState.js';
 import type { LevelChunk } from '../../chunk/LevelChunk.js';
 import { ChunkBlockAccess } from '../ChunkBlockAccess.js';
 import { LegacyRandomSource } from '../../../../core/Random.js';
-import { WorldgenRandom } from '../feature/WorldgenRandom.js';
-import { VILLAGE_PLACEMENT, structureRandom } from './RandomSpreadPlacement.js';
-import { VillageTemplates, type HorizontalDirection } from './StructureTemplate.js';
+import { VILLAGE_PLACEMENT, structureRandom, StructureRandom } from './RandomSpreadPlacement.js';
 
 const VILLAGE_BIOMES = new Set(['minecraft:plains', 'plains', 'minecraft:sunflower_plains', 'sunflower_plains']);
 const NATURAL_GROUND = new Set([
@@ -28,11 +27,6 @@ const NATURAL_GROUND = new Set([
 ]);
 /** A village's pieces reach at most this many chunks from the origin chunk. */
 const PIECE_REACH = 4;
-
-/** Piece facing order used by the piece writers (0 north, 1 south, 2 west, 3 east). */
-const FACING_NAMES: readonly HorizontalDirection[] = ['north', 'south', 'west', 'east'];
-/** Door direction for a plot lying in direction 0..3 (north/south/west/east) from the well. */
-const TOWARD_WELL = [1, 0, 3, 2] as const;
 
 /** Job site blocks placed in village houses (data/minecraft/tags/point_of_interest_type/acquirable_job_site). */
 const HOUSE_STATIONS = [
@@ -49,16 +43,16 @@ interface VillageLayout {
 
 type Piece =
   | { kind: 'well'; x0: number; z0: number; x1: number; z1: number; y: number }
-  | { kind: 'house'; x0: number; z0: number; x1: number; z1: number; y: number; facing: number; station: string; template?: string; rotation?: number }
-  | { kind: 'farm'; x0: number; z0: number; x1: number; z1: number; y: number; template?: string; rotation?: number }
-  | { kind: 'pen'; x0: number; z0: number; x1: number; z1: number; y: number; template?: string; rotation?: number }
-  | { kind: 'lamp'; x: number; z: number; y: number; template?: string }
+  | { kind: 'house'; x0: number; z0: number; x1: number; z1: number; y: number; facing: number; station: string }
+  | { kind: 'farm'; x0: number; z0: number; x1: number; z1: number; y: number }
+  | { kind: 'pen'; x0: number; z0: number; x1: number; z1: number; y: number }
+  | { kind: 'lamp'; x: number; z: number; y: number }
   | { kind: 'bell'; x: number; z: number; y: number }
   | { kind: 'path'; x0: number; z0: number; x1: number; z1: number; y: number };
 
 export class VillageGenerator {
   private readonly st: {
-    planks: number; cobble: number; cobbleSlab: number; log: number; dirt: number;
+    planks: number; cobble: number; cobbleSlab: number; log: number;
     stair: Record<string, number>; slab: number; pane: number; doorLower: Record<string, number>;
     doorUpper: Record<string, number>; fence: number; farmland: number; wheat: number;
     water: number; path: number; torch: number; lantern: number; hay: number; air: number;
@@ -70,14 +64,7 @@ export class VillageGenerator {
   private readonly minY: number;
   private readonly maxY: number;
 
-  constructor(
-    private readonly mc: MinecraftData,
-    seaLevel: number,
-    minY: number,
-    maxY: number,
-    /** vanilla NBT piece pack; null keeps the hand-built pieces */
-    private readonly templates: VillageTemplates | null = null,
-  ) {
+  constructor(private readonly mc: MinecraftData, seaLevel: number, minY: number, maxY: number) {
     const s = (name: string, props?: Record<string, string>) => mc.stateOf(name, props);
     const FACING = ['north', 'south', 'west', 'east'];
     const stair: Record<string, number> = {};
@@ -99,7 +86,6 @@ export class VillageGenerator {
       cobble: s('cobblestone'),
       cobbleSlab: s('cobblestone_slab', { type: 'bottom' }),
       log: s('oak_log'),
-      dirt: s('dirt'),
       stair,
       slab: s('oak_slab', { type: 'bottom' }),
       pane: s('glass_pane'),
@@ -168,7 +154,7 @@ export class VillageGenerator {
       return null;
     }
 
-    const random = new WorldgenRandom(0n);
+    const random = new StructureRandom();
     random.setLargeFeatureSeed(seed, cx, cz);
     // decouple from the placement RNG stream (vanilla starts each structure's RNG fresh too)
     void random.nextInt(64);
@@ -183,16 +169,13 @@ export class VillageGenerator {
     const farmCount = 1 + random.nextInt(2);
     const penWanted = random.nextBoolean();
 
-    const tryPlot = (w: number, d: number, forcedDir?: number, minGroundY?: number, spread = 0): { x: number; z: number; dir: number } | null => {
-      const dir = forcedDir ?? random.nextInt(4);
-      const dist = 9 + random.nextInt(6) + spread; // 9..14 from the well centre, pushed out for big pieces
+    const tryPlot = (w: number, d: number): { x: number; z: number; dir: number } | null => {
+      const dir = random.nextInt(4);
+      const dist = 9 + random.nextInt(6); // 9..14 from the well centre
       const halfW = Math.floor(w / 2) + 1;
       const halfD = Math.floor(d / 2) + 1;
       const px = centerX + (dir === 2 ? -(dist + halfW) : dir === 3 ? dist + halfW : random.nextInt(2 * dist) - dist);
       const pz = centerZ + (dir === 0 ? -(dist + halfD) : dir === 1 ? dist + halfD : random.nextInt(2 * dist) - dist);
-      // Template pieces are rejected here (not after layout) so a wet plot does not poison
-      // the layout: the piece list stays deterministic but the wasted attempt is retried.
-      if (minGroundY !== undefined && heightOf(px, pz) <= minGroundY) return null;
       for (const q of plots) {
         if (Math.abs(q.x - px) < (q.w + w) / 2 + 2 && Math.abs(q.z - pz) < (q.d + d) / 2 + 2) return null;
       }
@@ -200,87 +183,22 @@ export class VillageGenerator {
       return { x: px, z: pz, dir };
     };
 
-    const houseTemplates = this.templates?.groups.houses ?? [];
-    if (houseTemplates.length > 0) {
-      // Vanilla houses are authored facing west; rotate the entrance toward the well. Bigger
-      // templates need more room, so failed/overlapping/wet plots retry instead of dropping
-      // the house entirely (vanilla jigsaw also tries many placements per pool).
-      let placed = 0;
-      for (let attempt = 0; attempt < houseCount * 3 && placed < houseCount; attempt++) {
-        const tpl = this.templates!.get(houseTemplates[random.nextInt(houseTemplates.length)]);
-        if (!tpl) continue;
-        const dir = random.nextInt(4);
-        const rotation = tpl.rotationForFront(FACING_NAMES[TOWARD_WELL[dir]]);
-        const [w, d] = tpl.rotatedSize(rotation);
-        const p = tryPlot(w, d, dir, this.seaLevel, Math.max(0, Math.max(w, d) - 7));
-        if (!p) continue;
-        const x0 = p.x - Math.floor(w / 2);
-        const z0 = p.z - Math.floor(d / 2);
+    for (let i = 0; i < houseCount; i++) {
+      const p = tryPlot(6, 5);
+      if (p) {
         pieces.push({
-          kind: 'house', x0, z0, x1: x0 + w - 1, z1: z0 + d - 1, y: 0,
-          facing: TOWARD_WELL[dir], station: '', template: tpl.name, rotation,
+          kind: 'house', x0: p.x - 2, z0: p.z - 2, x1: p.x + 3, z1: p.z + 2, y: 0, facing: p.dir,
+          station: HOUSE_STATIONS[random.nextInt(HOUSE_STATIONS.length)],
         });
-        placed++;
-      }
-    } else {
-      for (let i = 0; i < houseCount; i++) {
-        const p = tryPlot(6, 5);
-        if (p) {
-          pieces.push({
-            kind: 'house', x0: p.x - 2, z0: p.z - 2, x1: p.x + 3, z1: p.z + 2, y: 0, facing: p.dir,
-            station: HOUSE_STATIONS[random.nextInt(HOUSE_STATIONS.length)],
-          });
-        }
       }
     }
-    const farmTemplates = this.templates?.groups.farms ?? [];
-    if (farmTemplates.length > 0) {
-      let placed = 0;
-      for (let attempt = 0; attempt < farmCount * 3 && placed < farmCount; attempt++) {
-        const tpl = this.templates!.get(farmTemplates[random.nextInt(farmTemplates.length)]);
-        if (!tpl) continue;
-        const dir = random.nextInt(4);
-        const rotation = tpl.rotationForFront(FACING_NAMES[TOWARD_WELL[dir]]);
-        const [w, d] = tpl.rotatedSize(rotation);
-        const p = tryPlot(w, d, dir, this.seaLevel, Math.max(0, Math.max(w, d) - 7));
-        if (!p) continue;
-        const x0 = p.x - Math.floor(w / 2);
-        const z0 = p.z - Math.floor(d / 2);
-        pieces.push({
-          kind: 'farm', x0, z0, x1: x0 + w - 1, z1: z0 + d - 1, y: 0,
-          template: tpl.name, rotation,
-        });
-        placed++;
-      }
-    } else {
-      for (let i = 0; i < farmCount; i++) {
-        const p = tryPlot(7, 9);
-        if (p) pieces.push({ kind: 'farm', x0: p.x - 3, z0: p.z - 4, x1: p.x + 3, z1: p.z + 4, y: 0 });
-      }
+    for (let i = 0; i < farmCount; i++) {
+      const p = tryPlot(7, 9);
+      if (p) pieces.push({ kind: 'farm', x0: p.x - 3, z0: p.z - 4, x1: p.x + 3, z1: p.z + 4, y: 0 });
     }
     if (penWanted) {
-      const penTemplates = this.templates?.groups.pens ?? [];
-      if (penTemplates.length > 0) {
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const tpl = this.templates!.get(penTemplates[random.nextInt(penTemplates.length)]);
-          if (!tpl) continue;
-          const dir = random.nextInt(4);
-          const rotation = tpl.rotationForFront(FACING_NAMES[TOWARD_WELL[dir]]);
-          const [w, d] = tpl.rotatedSize(rotation);
-          const p = tryPlot(w, d, dir, this.seaLevel);
-          if (!p) continue;
-          const x0 = p.x - Math.floor(w / 2);
-          const z0 = p.z - Math.floor(d / 2);
-          pieces.push({
-            kind: 'pen', x0, z0, x1: x0 + w - 1, z1: z0 + d - 1, y: 0,
-            template: tpl.name, rotation,
-          });
-          break;
-        }
-      } else {
-        const p = tryPlot(7, 5);
-        if (p) pieces.push({ kind: 'pen', x0: p.x - 3, z0: p.z - 2, x1: p.x + 3, z1: p.z + 2, y: 0 });
-      }
+      const p = tryPlot(7, 5);
+      if (p) pieces.push({ kind: 'pen', x0: p.x - 3, z0: p.z - 2, x1: p.x + 3, z1: p.z + 2, y: 0 });
     }
 
     // Anchor every piece to its own ground height, reject pieces that fall into water.
@@ -297,14 +215,13 @@ export class VillageGenerator {
     }
 
     // Lamp posts along the well axes.
-    const lampTemplate = this.templates?.groups.lamps[0];
     const lamps = 2 + random.nextInt(3);
     for (let i = 0; i < lamps; i++) {
       const dir = random.nextInt(4);
       const dist = 5 + random.nextInt(8);
       const lx = centerX + (dir === 2 ? -dist : dir === 3 ? dist : random.nextInt(7) - 3);
       const lz = centerZ + (dir === 0 ? -dist : dir === 1 ? dist : random.nextInt(7) - 3);
-      settled.push({ kind: 'lamp', x: lx, z: lz, y: 0, template: lampTemplate });
+      settled.push({ kind: 'lamp', x: lx, z: lz, y: 0 });
     }
 
     // Meeting point: a bell on a cobble base beside the well (the village POI
@@ -387,57 +304,13 @@ export class VillageGenerator {
   private placePiece(piece: Piece, bounds: ChunkBounds, access: ChunkBlockAccess, heightAt: (x: number, z: number) => number): boolean {
     switch (piece.kind) {
       case 'well': return this.placeWell(piece, bounds, access);
-      case 'house':
-        return piece.template ? this.placeTemplate(piece, bounds, access) : this.placeHouse(piece, bounds, access);
-      case 'farm':
-        return piece.template ? this.placeTemplate(piece, bounds, access) : this.placeFarm(piece, bounds, access);
-      case 'pen':
-        return piece.template ? this.placeTemplate(piece, bounds, access) : this.placePen(piece, bounds, access);
-      case 'lamp':
-        return piece.template
-          ? this.placeLampTemplate(piece, bounds, access, heightAt)
-          : this.placeLamp(piece, bounds, access, heightAt);
+      case 'house': return this.placeHouse(piece, bounds, access);
+      case 'farm': return this.placeFarm(piece, bounds, access);
+      case 'pen': return this.placePen(piece, bounds, access);
+      case 'lamp': return this.placeLamp(piece, bounds, access, heightAt);
       case 'bell': return this.placeBell(piece, bounds, access);
       case 'path': return this.placePath(piece, bounds, access);
     }
-  }
-
-  /**
-   * Places a vanilla NBT piece: clears the interior above the template base (columns the
-   * building stands on only, so eaves do not dig trenches), writes the template blocks with
-   * the entrance rotation, then drops a dirt foundation under each ground-anchored column.
-   */
-  private placeTemplate(p: { x0: number; z0: number; y: number; template?: string; rotation?: number }, bounds: ChunkBounds, access: ChunkBlockAccess): boolean {
-    if (!p.template) return false;
-    const tpl = this.templates?.get(p.template);
-    if (!tpl) return false;
-    const rotation = p.rotation ?? 0;
-    const [w, d] = tpl.rotatedSize(rotation);
-    const baseY = p.y;
-    const lowest = tpl.lowestByColumn(rotation);
-    for (let cz = 0; cz < d; cz++) {
-      for (let cx = 0; cx < w; cx++) {
-        const low = lowest[cz * w + cx];
-        if (low < 0 || low > 1) continue; // eaves / empty columns keep the terrain under them
-        for (let y = baseY + 1; y < baseY + tpl.size[1]; y++) this.set(bounds, access, p.x0 + cx, y, p.z0 + cz, this.st.air);
-      }
-    }
-    tpl.place((x, y, z, state) => this.set(bounds, access, x, y, z, state), p.x0, baseY, p.z0, rotation);
-    for (let cz = 0; cz < d; cz++) {
-      for (let cx = 0; cx < w; cx++) {
-        const low = lowest[cz * w + cx];
-        if (low < 0 || low > 1) continue;
-        const x = p.x0 + cx;
-        const z = p.z0 + cz;
-        if (x < bounds.minBX || x >= bounds.minBX + 16 || z < bounds.minBZ || z >= bounds.minBZ + 16) continue;
-        for (let y = baseY + low - 1; y >= Math.max(bounds.minY, baseY - 8); y--) {
-          const n = this.name(access, x, y, z);
-          if (n === 'air' || n === 'water' || n === 'leaves' || n.endsWith('_leaves')) this.set(bounds, access, x, y, z, this.st.dirt);
-          else break;
-        }
-      }
-    }
-    return true;
   }
 
   /** Meeting-point bell: a cobble base with a floor-attached bell on top. */
@@ -612,17 +485,6 @@ export class VillageGenerator {
     for (let dy = 1; dy <= 3; dy++) this.set(bounds, access, p.x, y + dy, p.z, st.fence);
     this.set(bounds, access, p.x, y + 4, p.z, st.lantern);
     return true;
-  }
-
-  /** Vanilla lamp post (plains_lamp_1): same lazy ground anchor, real template geometry. */
-  private placeLampTemplate(p: { x: number; z: number; template?: string }, bounds: ChunkBounds, access: ChunkBlockAccess, heightAt: (x: number, z: number) => number): boolean {
-    if (!p.template) return false;
-    const tpl = this.templates?.get(p.template);
-    if (!tpl) return false;
-    const y = heightAt(p.x, p.z);
-    if (y <= this.seaLevel) return false;
-    const [w, d] = tpl.rotatedSize(0);
-    return this.placeTemplate({ x0: p.x - (w >> 1), z0: p.z - (d >> 1), y, template: p.template, rotation: 0 }, bounds, access);
   }
 
   private placePath(p: { x0: number; z0: number; x1: number; z1: number; y: number }, bounds: ChunkBounds, access: ChunkBlockAccess): boolean {

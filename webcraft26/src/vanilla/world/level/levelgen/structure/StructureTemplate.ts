@@ -1,17 +1,21 @@
-// Vanilla structure templates (data/minecraft/structure/**/*.nbt) for the browser port.
+// Vanilla structure templates (data/minecraft/structure/**/*.nbt).
 //
-// A template stores a size, a palette of block states and one entry per cell (including air
-// and entities). Loading drops air/entity entries, resolves every palette entry to a numeric
-// state id for each of the four 90-degree rotations, and replaces technical `minecraft:jigsaw`
-// blocks with their `final_state` (the state the jigsaw block turns into once assembly is
-// done), so placing a template never leaks jigsaw blocks into the world.
+// The class mirrors the parts of net.minecraft.world.level.levelgen.structure.templatesystem.
+// StructureTemplate that the jigsaw pipeline needs: size, palette, blocks (local positions +
+// unrotated states), the jigsaw connectors, and the vanilla rotation transform
+// (StructureTemplate.transform with pivot (0,0,0)):
+//   CLOCKWISE_90        (x, z) -> (-z,  x)
+//   CLOCKWISE_180       (x, z) -> (-x, -z)
+//   COUNTERCLOCKWISE_90 (x, z) -> ( z, -x)
+// so connector positions and piece bounding boxes line up exactly like the Java side.
 //
-// Rotation follows net.minecraft.world.level.block.Rotation:
-//   CLOCKWISE_90     (x, z) -> (size_z - 1 - z, x)      size -> (size_z, size_x)
-//   CLOCKWISE_180    (x, z) -> (size_x - 1 - x, size_z - 1 - z)
-//   COUNTERCLOCKWISE (x, z) -> (z, size_x - 1 - x)
-// and the usual property transforms for `facing`, `axis`, `rotation` and the
-// north/east/south/west connection booleans (fences, panes, walls).
+// Air blocks are not stored: every village pool element is a legacy_single_pool_element, and
+// LegacySinglePoolElement replaces the plain StructureBlock ignore rule with
+// BlockIgnoreProcessor.STRUCTURE_AND_AIR, i.e. air never overwrites terrain. Jigsaw blocks are
+// kept as blocks (the JigsawReplacementProcessor turns them into their final_state).
+//
+// Property rotation follows vanilla BlockState.rotate for facing, axis, sign rotation and the
+// north/east/south/west connection booleans, plus the jigsaw `orientation` (front_top).
 
 import { MinecraftData } from '../../block/state/BlockState.js';
 import { readCompressed } from '../../../../nbt/NbtIo.js';
@@ -27,8 +31,8 @@ function rotateDirection(dir: string, steps: number): string {
   return i < 0 ? dir : DIRECTION_NAMES[(i + steps) % 4];
 }
 
-/** Vanilla BlockState.rotate for the properties that actually change with a Y rotation. */
-function rotateProps(props: Record<string, string>, rotation: number): Record<string, string> {
+/** Vanilla BlockState.rotate for every property a Y rotation changes. */
+export function rotateProps(props: Record<string, string>, rotation: number): Record<string, string> {
   if (rotation === 0) return props;
   const out: Record<string, string> = { ...props };
   if (typeof props.facing === 'string') out.facing = rotateDirection(props.facing, rotation);
@@ -36,6 +40,11 @@ function rotateProps(props: Record<string, string>, rotation: number): Record<st
   // sign/banner/standing-block rotation: 16 steps per full turn, 4 steps per 90 degrees
   if (props.rotation !== undefined && /^\d+$/.test(props.rotation)) {
     out.rotation = String((Number(props.rotation) + rotation * 4) % 16);
+  }
+  // jigsaw orientation is FrontAndTop (front_top); both directions rotate around Y
+  if (props.orientation !== undefined && /^[a-z]+_[a-z]+$/.test(props.orientation)) {
+    const [front, top] = props.orientation.split('_');
+    out.orientation = `${rotateDirection(front, rotation)}_${rotateDirection(top, rotation)}`;
   }
   // fence/pane/wall connection booleans: move each direction's value to the rotated direction
   let hasConnections = false;
@@ -49,8 +58,8 @@ function rotateProps(props: Record<string, string>, rotation: number): Record<st
   return out;
 }
 
-/** Parses the `final_state` string form "minecraft:oak_stairs[facing=east,half=bottom]". */
-function parseStateString(text: string): { name: string; props: Record<string, string> } | null {
+/** Parses "minecraft:oak_stairs[facing=east,half=bottom]". */
+export function parseStateString(text: string): { name: string; props: Record<string, string> } | null {
   const m = /^([a-z0-9_:\-.]+)(?:\[(.*)\])?$/.exec(text.trim());
   if (!m) return null;
   const name = m[1].replace(/^minecraft:/, '');
@@ -64,38 +73,124 @@ function parseStateString(text: string): { name: string; props: Record<string, s
   return { name, props };
 }
 
-interface PaletteEntry {
-  name: string;
-  props: Record<string, string>;
-  /** jigsaw only: the block state this technical block is replaced with */
-  finalState?: string;
+/** Reads every property of a numeric block state back into a name map. */
+export function stateProps(mc: MinecraftData, state: number): Record<string, string> {
+  const blockId = mc.stateBlock[state];
+  const meta = mc.blocks[blockId];
+  const props: Record<string, string> = {};
+  for (let i = 0; i < meta.props.length; i++) {
+    props[meta.props[i].name] = meta.props[i].values[mc.getPropIndex(state, i)];
+  }
+  return props;
 }
 
-export interface TemplateBlock { x: number; y: number; z: number; palette: number }
+export type StateRotationCache = Map<number, Int32Array>;
 
-/** One rotated 90-degree step per entry; -1 marks blocks that are not placed (air/void/unknown). */
-type RotationTable = Int16Array;
+/** Vanilla BlockState.rotate for a numeric state, memoised per state (4 rotations). */
+export function rotateState(mc: MinecraftData, cache: StateRotationCache, state: number, rotation: number): number {
+  let table = cache.get(state);
+  if (!table) {
+    const name = mc.blocks[mc.stateBlock[state]].name;
+    const props = stateProps(mc, state);
+    table = new Int32Array(4);
+    for (let r = 0; r < 4; r++) {
+      try {
+        table[r] = mc.stateOf(name, rotateProps(props, r));
+      } catch {
+        table[r] = state;
+      }
+    }
+    cache.set(state, table);
+  }
+  return table[rotation];
+}
+
+export interface BoundingBox {
+  minX: number; minY: number; minZ: number;
+  maxX: number; maxY: number; maxZ: number;
+}
+
+export function boxFromCorners(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): BoundingBox {
+  return {
+    minX: Math.min(x0, x1), minY: Math.min(y0, y1), minZ: Math.min(z0, z1),
+    maxX: Math.max(x0, x1), maxY: Math.max(y0, y1), maxZ: Math.max(z0, z1),
+  };
+}
+
+export function boxMove(box: BoundingBox, dx: number, dy: number, dz: number): BoundingBox {
+  return {
+    minX: box.minX + dx, minY: box.minY + dy, minZ: box.minZ + dz,
+    maxX: box.maxX + dx, maxY: box.maxY + dy, maxZ: box.maxZ + dz,
+  };
+}
+
+/** Vanilla BoundingBox.isInside: inclusive on both ends. */
+export function boxContains(box: BoundingBox, x: number, y: number, z: number): boolean {
+  return x >= box.minX && x <= box.maxX && y >= box.minY && y <= box.maxY && z >= box.minZ && z <= box.maxZ;
+}
+
+export function boxIntersects(a: BoundingBox, b: BoundingBox): boolean {
+  return a.maxX >= b.minX && a.minX <= b.maxX
+    && a.maxY >= b.minY && a.minY <= b.maxY
+    && a.maxZ >= b.minZ && a.minZ <= b.maxZ;
+}
+
+export interface StructureBlock {
+  x: number; y: number; z: number;
+  /** index into paletteStates */
+  palette: number;
+  /** jigsaw blocks only: connector data + final_state */
+  nbt?: JigsawNbt;
+}
+
+export interface JigsawNbt {
+  name: string;
+  pool: string;
+  target: string;
+  joint: 'aligned' | 'rollable';
+  placementPriority: number;
+  selectionPriority: number;
+  finalState: string;
+}
+
+export interface JigsawBlock extends JigsawNbt {
+  x: number; y: number; z: number;
+  palette: number;
+}
+
+export interface PlacedJigsaw {
+  /** world position after the piece position offset */
+  x: number; y: number; z: number;
+  state: number;
+  nbt: JigsawNbt;
+  placementPriority: number;
+  selectionPriority: number;
+}
+
+const DEFAULT_JIGSAW: JigsawNbt = {
+  name: 'minecraft:empty', pool: 'minecraft:empty', target: 'minecraft:empty',
+  joint: 'aligned', placementPriority: 0, selectionPriority: 0, finalState: 'minecraft:air',
+};
 
 export class StructureTemplate {
   readonly size: [number, number, number];
-  readonly blocks: TemplateBlock[];
-  /** The direction the entrance jigsaw faces in template space, null when it has none. */
-  readonly front: HorizontalDirection | null;
-  private readonly states: RotationTable[];
-  private readonly lowest: Int16Array[];
+  readonly blocks: StructureBlock[];
+  readonly paletteStates: number[];
+  readonly jigsaws: JigsawBlock[];
+  /** per rotation: rotated local column (dx,dz) -> lowest block local y */
+  private lowestColumns: Map<string, number>[] | null = null;
 
-  private constructor(
+  constructor(
     readonly name: string,
     size: [number, number, number],
-    blocks: TemplateBlock[],
-    states: RotationTable[],
-    front: HorizontalDirection | null,
+    blocks: StructureBlock[],
+    paletteStates: number[],
+    jigsaws: JigsawBlock[],
   ) {
     this.size = size;
     this.blocks = blocks;
-    this.states = states;
-    this.front = front;
-    this.lowest = [0, 1, 2, 3].map((r) => this.computeLowest(r));
+    this.paletteStates = paletteStates;
+    this.jigsaws = jigsaws;
   }
 
   static fromNbt(name: string, tag: CompoundTag, mc: MinecraftData): StructureTemplate {
@@ -108,192 +203,149 @@ export class StructureTemplate {
     const blocksTag = tag.getList('blocks');
     if (!paletteTag || !blocksTag) throw new Error(`${name}: missing palette/blocks`);
 
-    const palette: PaletteEntry[] = [];
+    const paletteStates: number[] = [];
+    const paletteInfo: { name: string; props: Record<string, string> }[] = [];
     for (let i = 0; i < paletteTag.size(); i++) {
       const entry = paletteTag.getCompound(i);
-      if (!entry) { palette.push({ name: 'air', props: {} }); continue; }
       const props: Record<string, string> = {};
-      const propTag = entry.getCompound('Properties');
+      const propTag = entry?.getCompound('Properties');
       if (propTag) for (const key of propTag.keySet()) props[key] = propTag.getString(key) ?? '';
-      palette.push({ name: (entry.getString('Name') ?? 'minecraft:air').replace(/^minecraft:/, ''), props });
+      const blockName = (entry?.getString('Name') ?? 'minecraft:air').replace(/^minecraft:/, '');
+      let state = -1;
+      if (blockName !== 'air' && blockName !== 'cave_air' && blockName !== 'void_air' && blockName !== 'structure_void') {
+        try {
+          state = mc.stateOf(blockName, props);
+        } catch {
+          console.warn(`[structure] ${name}: unknown block "${blockName}"`);
+        }
+      }
+      paletteStates.push(state);
+      paletteInfo.push({ name: blockName, props });
     }
 
-    // Resolve the jigsaw replacement table first: jigsaw blocks are technical and must not
-    // survive placement, so their final_state (already rotated) takes their slot.
-    const blocks: TemplateBlock[] = [];
-    let front: HorizontalDirection | null = null;
+    const blocks: StructureBlock[] = [];
+    const jigsaws: JigsawBlock[] = [];
     for (let i = 0; i < blocksTag.size(); i++) {
       const block = blocksTag.getCompound(i);
       if (!block) continue;
       const pos = block.getList('pos');
-      const stateIndex = block.getInt('state') ?? 0;
+      const palette = block.getInt('state') ?? 0;
       if (!pos || pos.size() < 3) continue;
-      const entry = palette[stateIndex];
-      if (entry?.name === 'jigsaw') {
+      if (paletteStates[palette] === undefined || paletteStates[palette] < 0) continue; // air / unknown
+      const x = pos.getInt(0) ?? 0;
+      const y = pos.getInt(1) ?? 0;
+      const z = pos.getInt(2) ?? 0;
+      const blockRecord: StructureBlock = { x, y, z, palette };
+      if (paletteInfo[palette].name === 'jigsaw') {
         const nbt = block.getCompound('nbt');
-        if (nbt?.getString('name') === 'minecraft:building_entrance' && !front) {
-          const orientation = entry.props.orientation ?? '';
-          const facing = orientation.split('_')[0];
-          if (HORIZONTAL.has(facing)) front = facing as HorizontalDirection;
-        }
-        entry.finalState = nbt?.getString('final_state');
+        const orientation = paletteInfo[palette].props.orientation ?? 'north_up';
+        const front = orientation.split('_')[0];
+        const joint = nbt?.getString('joint') as JigsawNbt['joint'] | undefined;
+        blockRecord.nbt = {
+          name: nbt?.getString('name') ?? DEFAULT_JIGSAW.name,
+          pool: nbt?.getString('pool') ?? DEFAULT_JIGSAW.pool,
+          target: nbt?.getString('target') ?? DEFAULT_JIGSAW.target,
+          joint: joint === 'aligned' || joint === 'rollable'
+            ? joint
+            : (HORIZONTAL.has(front) && front !== 'up' && front !== 'down' ? 'aligned' : 'rollable'),
+          placementPriority: nbt?.getInt('placement_priority') ?? 0,
+          selectionPriority: nbt?.getInt('selection_priority') ?? 0,
+          finalState: nbt?.getString('final_state') ?? DEFAULT_JIGSAW.finalState,
+        };
+        jigsaws.push({ x, y, z, palette, ...blockRecord.nbt });
       }
-      blocks.push({
-        x: pos.getInt(0) ?? 0,
-        y: pos.getInt(1) ?? 0,
-        z: pos.getInt(2) ?? 0,
-        palette: stateIndex,
-      });
+      blocks.push(blockRecord);
     }
-
-    const states: RotationTable[] = [];
-    for (let rotation = 0; rotation < 4; rotation++) {
-      const table = new Int16Array(palette.length);
-      for (let i = 0; i < palette.length; i++) table[i] = resolveState(name, palette[i], rotation, mc);
-      states.push(table);
-    }
-    const kept = blocks.filter((b) => states[0][b.palette] >= 0);
-    return new StructureTemplate(name, size, kept, states, front);
+    return new StructureTemplate(name, size, blocks, paletteStates, jigsaws);
   }
 
-  /** [x, z] footprint of this template after a rotation. */
-  rotatedSize(rotation: number): [number, number] {
+  /** [x, z] footprint after a rotation (Vanilla StructureTemplate.getSize). */
+  getSize(rotation: number): [number, number] {
     return rotation % 2 === 1 ? [this.size[2], this.size[0]] : [this.size[0], this.size[2]];
   }
 
-  /** The rotation (0..3) that makes the entrance face `facing`; pieces without one stay put. */
-  rotationForFront(facing: HorizontalDirection): number {
-    if (!this.front) return 0;
-    const from = DIRECTION_NAMES.indexOf(this.front);
-    const to = DIRECTION_NAMES.indexOf(facing);
-    return (to - from + 4) % 4;
+  /** Vanilla StructureTemplate.transform with pivot (0,0,0). */
+  static transform(x: number, y: number, z: number, rotation: number): [number, number, number] {
+    switch (rotation & 3) {
+      case 1: return [-z, y, x];
+      case 2: return [-x, y, -z];
+      case 3: return [z, y, -x];
+      default: return [x, y, z];
+    }
   }
 
-  /** Lowest local y of this template per rotated column (row-major x, then z); -1 = empty. */
-  lowestByColumn(rotation: number): Int16Array {
-    return this.lowest[rotation];
+  /** Vanilla StructureTemplate.getBoundingBox(position, rotation, ZERO, NONE). */
+  getBoundingBox(position: { x: number; y: number; z: number }, rotation: number): BoundingBox {
+    const [ax, ay, az] = StructureTemplate.transform(0, 0, 0, rotation);
+    const [bx, by, bz] = StructureTemplate.transform(this.size[0] - 1, this.size[1] - 1, this.size[2] - 1, rotation);
+    return boxFromCorners(ax + position.x, ay + position.y, az + position.z, bx + position.x, by + position.y, bz + position.z);
+  }
+
+  getJigsaws(position: { x: number; y: number; z: number }, rotation: number, mc: MinecraftData, cache: StateRotationCache): PlacedJigsaw[] {
+    const out: PlacedJigsaw[] = [];
+    for (const j of this.jigsaws) {
+      const [dx, dy, dz] = StructureTemplate.transform(j.x, j.y, j.z, rotation);
+      out.push({
+        x: position.x + dx, y: position.y + dy, z: position.z + dz,
+        state: rotateState(mc, cache, this.paletteStates[j.palette], rotation),
+        nbt: j,
+        placementPriority: j.placementPriority,
+        selectionPriority: j.selectionPriority,
+      });
+    }
+    return out;
   }
 
   /**
-   * Places every non-air block through `set`. Returns the rotated footprint's lowest local y
-   * per column so the caller can clear interiors and drop a foundation under ground-anchored
-   * columns only.
+   * Lowest local block per rotated column, keyed "dx,dz". Terrain adaptation uses it to find the
+   * building's ground columns (lowest <= 1); roof-only columns must keep the terrain below.
    */
-  place(set: (x: number, y: number, z: number, state: number) => void, baseX: number, baseY: number, baseZ: number, rotation: number): Int16Array {
-    const states = this.states[rotation];
-    const [sx, , sz] = this.size;
-    for (const b of this.blocks) {
-      const state = states[b.palette];
-      if (state < 0) continue;
-      let x: number;
-      let z: number;
-      switch (rotation) {
-        case 1: x = sz - 1 - b.z; z = b.x; break;
-        case 2: x = sx - 1 - b.x; z = sz - 1 - b.z; break;
-        case 3: x = b.z; z = sx - 1 - b.x; break;
-        default: x = b.x; z = b.z;
-      }
-      set(baseX + x, baseY + b.y, baseZ + z, state);
+  lowestByColumn(rotation: number): Map<string, number> {
+    if (!this.lowestColumns) {
+      this.lowestColumns = [0, 1, 2, 3].map((r) => {
+        const map = new Map<string, number>();
+        for (const b of this.blocks) {
+          const [dx, , dz] = StructureTemplate.transform(b.x, b.y, b.z, r);
+          const key = `${dx},${dz}`;
+          const lowest = map.get(key);
+          if (lowest === undefined || b.y < lowest) map.set(key, b.y);
+        }
+        return map;
+      });
     }
-    return this.lowest[rotation];
-  }
-
-  private computeLowest(rotation: number): Int16Array {
-    const [rx, rz] = this.rotatedSize(rotation);
-    const [sx, , sz] = this.size;
-    const states = this.states[rotation];
-    const lowest = new Int16Array(rx * rz).fill(-1);
-    for (const b of this.blocks) {
-      if (states[b.palette] < 0) continue;
-      let x: number;
-      let z: number;
-      switch (rotation) {
-        case 1: x = sz - 1 - b.z; z = b.x; break;
-        case 2: x = sx - 1 - b.x; z = sz - 1 - b.z; break;
-        case 3: x = b.z; z = sx - 1 - b.x; break;
-        default: x = b.x; z = b.z;
-      }
-      const col = z * rx + x;
-      if (lowest[col] < 0 || b.y < lowest[col]) lowest[col] = b.y;
-    }
-    return lowest;
+    return this.lowestColumns[rotation & 3];
   }
 }
 
-function resolveState(template: string, entry: PaletteEntry, rotation: number, mc: MinecraftData): number {
-  let name = entry.name;
-  let props = entry.props;
-  if (name === 'jigsaw') {
-    const parsed = entry.finalState ? parseStateString(entry.finalState) : null;
-    if (!parsed) return -1;
-    name = parsed.name;
-    props = parsed.props;
-  }
-  if (name === 'air' || name === 'cave_air' || name === 'void_air' || name === 'structure_void') return -1;
-  try {
-    return mc.stateOf(name, rotateProps(props, rotation));
-  } catch {
-    // Unknown block names would silently punch holes, so keep them visible while porting.
-    console.warn(`[structure] ${template}: unknown block "${name}"`);
-    return -1;
-  }
-}
-
-export interface VillageTemplateGroups {
-  houses: string[];
-  farms: string[];
-  pens: string[];
-  lamps: string[];
-}
-
-/** The template pack used by VillageGenerator. */
-export class VillageTemplates {
-  private readonly byName = new Map<string, StructureTemplate>();
-  constructor(readonly groups: VillageTemplateGroups, templates: StructureTemplate[]) {
-    for (const t of templates) this.byName.set(t.name, t);
-    // Never hand out a name that failed to parse.
-    const present = (list: string[]): string[] => list.filter((n) => this.byName.has(n));
-    this.groups = {
-      houses: present(groups.houses),
-      farms: present(groups.farms),
-      pens: present(groups.pens),
-      lamps: present(groups.lamps),
-    };
-  }
-
-  get(name: string): StructureTemplate | undefined {
-    return this.byName.get(name);
-  }
-
-  get empty(): boolean {
-    return this.byName.size === 0;
-  }
+/** public/mc/structures/index.json plus the loaded templates. */
+export interface StructureAssets {
+  templates: Map<string, StructureTemplate>;
+  biomeTags: Record<string, string[]>;
+  /** templates used for at least one pool */
+  count: number;
 }
 
 /**
- * Loads public/mc/structures/index.json + the NBT files it lists. Returns null when the
- * structure pack was not generated (older asset trees), in which case village generation
- * falls back to the hand-built pieces.
+ * Loads the village template pack. Returns null when it was not generated, in which case the
+ * generator falls back to the procedural village pieces.
  */
-export async function loadVillageTemplates(base: string, mc: MinecraftData): Promise<VillageTemplates | null> {
+export async function loadStructureAssets(base: string, mc: MinecraftData): Promise<StructureAssets | null> {
   const root = `${base}/structures`;
   try {
     const res = await fetch(`${root}/index.json`);
     if (!res.ok) return null;
-    const index = await res.json() as { groups: VillageTemplateGroups };
-    const names = new Set<string>([
-      ...(index.groups.houses ?? []),
-      ...(index.groups.farms ?? []),
-      ...(index.groups.pens ?? []),
-      ...(index.groups.lamps ?? []),
-    ]);
-    const templates = await Promise.all([...names].map(async (name) => {
+    const index = await res.json() as { templates: string[]; biomeTags: Record<string, string[]> };
+    const entries = await Promise.all(index.templates.map(async (name) => {
       const nbtRes = await fetch(`${root}/${name}.nbt`);
       if (!nbtRes.ok) throw new Error(`${name}: HTTP ${nbtRes.status}`);
       const bytes = new Uint8Array(await nbtRes.arrayBuffer());
-      return StructureTemplate.fromNbt(name, await readCompressed(bytes), mc);
+      return [name, StructureTemplate.fromNbt(name, await readCompressed(bytes), mc)] as const;
     }));
-    return new VillageTemplates(index.groups, templates);
+    return {
+      templates: new Map(entries),
+      biomeTags: index.biomeTags ?? {},
+      count: entries.length,
+    };
   } catch (err) {
     console.warn('[structure] template pack unavailable, villages fall back to procedural pieces:', (err as Error).message);
     return null;

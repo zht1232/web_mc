@@ -45,7 +45,8 @@ import { parseSurfaceRule, RuleJson, RuleNode, SurfaceSystem } from './surface/S
 import { FluidPicker, FluidStatus } from './aquifer/Aquifer.js';
 import { FeatureGenerator } from './feature/FeatureGenerator.js';
 import { VillageGenerator } from './structure/VillageGenerator.js';
-import type { VillageTemplates } from './structure/StructureTemplate.js';
+import type { StructureAssets } from './structure/StructureTemplate.js';
+import { JigsawVillageGenerator, extractJigsawData } from './structure/JigsawVillageGenerator.js';
 
 const MASK64 = (1n << 64n) - 1n;
 
@@ -213,6 +214,8 @@ export class NoiseChunkGenerator {
 
   /** structure step (villages); null when disabled for tests */
   private readonly villageGenerator: VillageGenerator;
+  /** vanilla jigsaw villages from the structure template pack; preferred when available */
+  private readonly jigsawVillageGenerator: JigsawVillageGenerator | null;
 
   /** world seed, needed by the structure placement RNGs */
   private readonly worldSeed: bigint;
@@ -223,7 +226,7 @@ export class NoiseChunkGenerator {
   private lastBiomeZ = Number.NaN;
   private lastBiomeId = 0;
 
-  constructor(mc: MinecraftData, data: WorldgenData, seed: bigint, preset = 'overworld', features = true, templates: VillageTemplates | null = null) {
+  constructor(mc: MinecraftData, data: WorldgenData, seed: bigint, preset = 'overworld', features = true, structureAssets: StructureAssets | null = null) {
     this.mc = mc;
     this.data = data;
     this.worldSeed = seed;
@@ -231,8 +234,17 @@ export class NoiseChunkGenerator {
     const settings = data.noiseSettings[preset] ?? data.noiseSettings[key];
     if (!settings) throw new Error(`unknown noise preset ${preset}`);
     this.settings = settings;
-    this.villageGenerator = features
-      ? new VillageGenerator(mc, settings.sea_level, settings.noise.min_y, settings.noise.min_y + settings.noise.height, templates)
+    const jigsawData = extractJigsawData(data as unknown as Record<string, unknown>);
+    this.jigsawVillageGenerator = features && structureAssets && jigsawData.set
+      ? new JigsawVillageGenerator(
+        mc, jigsawData, structureAssets, seed,
+        settings.noise.min_y, settings.noise.min_y + settings.noise.height,
+        (x, z) => this.computeSurfaceHeightFast(x, z) + 1,
+        (x, y, z) => this.biomeName(this.getBiome(x, y, z)),
+      )
+      : null;
+    this.villageGenerator = features && !this.jigsawVillageGenerator
+      ? new VillageGenerator(mc, settings.sea_level, settings.noise.min_y, settings.noise.min_y + settings.noise.height)
       : null as unknown as VillageGenerator;
 
     this.minY = settings.noise.min_y;
@@ -388,9 +400,11 @@ export class NoiseChunkGenerator {
     this.surface.buildSurface(chunk, wgHeight, noiseChunk, this.surfaceRule, access);
 
     // Structures (vanilla order: structure step runs after the surface rules, before feature
-    // decoration). Pieces spanning chunk borders are re-materialised per chunk from the same
-    // seeded layout, writing only this chunk's footprint.
-    if (this.villageGenerator) {
+    // decoration). The jigsaw generator materialises the vanilla village piece list; the
+    // procedural generator is the fallback when the template pack is missing.
+    if (this.jigsawVillageGenerator) {
+      this.jigsawVillageGenerator.generateInto(chunk, access);
+    } else if (this.villageGenerator) {
       this.villageGenerator.generateInto(this.worldSeed, chunk, access, (x, z) => this.computeExactSurfaceHeight(x, z), (x, y, z) => this.biomeName(this.getBiome(x, y, z)));
     }
 
@@ -537,6 +551,25 @@ export class NoiseChunkGenerator {
   computeExactSurfaceHeight(x: number, z: number): number {
     const ctx = { blockX: x, blockY: 0, blockZ: z };
     for (let y = this.minY + this.height - 1; y >= this.minY; y--) {
+      ctx.blockY = y;
+      if (this.finalDensity.compute(ctx) > 0) return y;
+    }
+    return this.minY - 1;
+  }
+
+  /**
+   * Same result as computeExactSurfaceHeight in practice, but starts from the preliminary
+   * estimate + 24 instead of the build ceiling. If that start is already solid (a mountain whose
+   * preliminary estimate is far below the peak), the column falls back to the exact scan, so the
+   * result stays deterministic and identical to the full walk for normal terrain.
+   */
+  computeSurfaceHeightFast(x: number, z: number): number {
+    const ctx = { blockX: x, blockY: 0, blockZ: z };
+    const guess = this.getPreliminarySurfaceHeight(x, z);
+    let y = Math.min(this.minY + this.height - 1, guess + 24);
+    ctx.blockY = y;
+    if (this.finalDensity.compute(ctx) > 0) return this.computeExactSurfaceHeight(x, z);
+    for (; y >= this.minY; y--) {
       ctx.blockY = y;
       if (this.finalDensity.compute(ctx) > 0) return y;
     }

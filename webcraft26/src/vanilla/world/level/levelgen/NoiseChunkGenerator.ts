@@ -45,6 +45,7 @@ import { parseSurfaceRule, RuleJson, RuleNode, SurfaceSystem } from './surface/S
 import { FluidPicker, FluidStatus } from './aquifer/Aquifer.js';
 import { FeatureGenerator } from './feature/FeatureGenerator.js';
 import { VillageGenerator } from './structure/VillageGenerator.js';
+import type { VillageTemplates } from './structure/StructureTemplate.js';
 
 const MASK64 = (1n << 64n) - 1n;
 
@@ -222,7 +223,7 @@ export class NoiseChunkGenerator {
   private lastBiomeZ = Number.NaN;
   private lastBiomeId = 0;
 
-  constructor(mc: MinecraftData, data: WorldgenData, seed: bigint, preset = 'overworld', features = true) {
+  constructor(mc: MinecraftData, data: WorldgenData, seed: bigint, preset = 'overworld', features = true, templates: VillageTemplates | null = null) {
     this.mc = mc;
     this.data = data;
     this.worldSeed = seed;
@@ -231,7 +232,7 @@ export class NoiseChunkGenerator {
     if (!settings) throw new Error(`unknown noise preset ${preset}`);
     this.settings = settings;
     this.villageGenerator = features
-      ? new VillageGenerator(mc, settings.sea_level, settings.noise.min_y, settings.noise.min_y + settings.noise.height)
+      ? new VillageGenerator(mc, settings.sea_level, settings.noise.min_y, settings.noise.min_y + settings.noise.height, templates)
       : null as unknown as VillageGenerator;
 
     this.minY = settings.noise.min_y;

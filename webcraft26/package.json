@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5174",
     "build": "tsc --noEmit && vite build",
-    "assets": "node scripts/build-assets.mjs && node scripts/build-states.mjs && node scripts/build-mobs.mjs",
+    "assets": "node scripts/build-assets.mjs && node scripts/build-states.mjs && node scripts/build-mobs.mjs && node scripts/build-structures.mjs",
     "advancements": "node scripts/build-advancements.mjs",
     "villager-trades": "node scripts/build-villager-trades.mjs",
     "states": "node scripts/build-states.mjs",

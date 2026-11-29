@@ -74,6 +74,8 @@ npx tsx scripts/test-mesher.mts               # 区块网格 64 项
 npx tsx scripts/_test-runjump.mts             # 跑跳物理
 node scripts/smoke.mjs                        # 19 场景浏览器冒烟
 node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/death/shadow）
+npx tsx scripts/test-structure-templates.mts  # 结构模板：解析/旋转/村庄接入/跨区块/确定性 13 项
+node scripts/test-village-structures.mjs      # 浏览器：模板包加载 + worker 生成原版房屋 6 项
 ```
 
 实机调试：`window.__mc` 是 `Game` 实例；`?perf=0` 关性能采样，`?perf=20` 开面板。
@@ -163,7 +165,7 @@ node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/de
 |---|---|---|
 | 密度噪声地形 / 生物群系 / 含水层 / 地表规则 | ✅ | `NoiseChunkGenerator` |
 | 树木/花草/矿/湖/甘蔗等 feature | ✅ | `features/` 22 种 |
-| 村庄 | ⚠️ | 程序化近似，不是原版 NBT 模板；无其他结构 |
+| 村庄 | ✅ | 2026-11-29 起平原村庄的房屋/农田/畜栏/路灯使用原版 NBT 模板（`public/mc/structures`，本机 jar 导入）；井/钟/道路仍为程序化，未做 jigsaw 街道拼接。模板缺失时自动回退到程序化房屋 |
 | 下界/末地/要塞/矿洞 | ❌ | 只有主世界 |
 | 存档 | ✅ | IndexedDB 自定义分块存储；支持 `.mca` 区域导入/导出 |
 | 存档写入安全 | ✅ | 2026-11-28 修审阅 P1：批量写入成功后才清除脏标记/登记已保存（失败批次下次重试，写入期间新增的 section 保持脏）；未激活区块不再被空实体列表覆盖；玩家存档覆盖 0–42 槽（盔甲/副手/鞍）；流浪商人报价与使用次数写入区块记录；村民/驯服宠物改为世界级快照（卸载前快照、回载时重生、死亡时清除），离开区块再保存不再丢失 |
@@ -631,6 +633,34 @@ node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/de
   `sounds.load` 完成后把已保存的音量重新应用到各级 GainNode（此前滑块只是 UI）。
 - 剩余：创造背包打开时 `icons` 27.5ms/帧、4176 次绘制，需要缓存/按页绘制；字体（26.2 jar 的
   unifont provider 为空，CJK 仍走系统字体，需要引入像素中文字体）；附魔光效（GUI 图标无 foil 层）。
+
+### 结构模板与村庄 NBT（2026-11-29）
+
+- 资源导入：新增 `scripts/build-structures.mjs`（无依赖的最小 zip 读取器：EOCD + 中央目录 +
+  `inflateRawSync`），从本机 client jar 的 `data/minecraft/structure/village/plains/**` 提取
+  104 个 NBT（187 KB）到 `public/mc/structures/`，并写 `index.json` 分组：
+  houses 28 / farms 2 / pens 3 / lamps 1（排除僵尸村、meeting_point、accessory 与街道）。
+  生成物仍被 gitignore，已接入 `npm run assets` 末尾。
+- `StructureTemplate.ts`：解析 NBT 的 size/palette/blocks；air、structure_void 丢弃；
+  `minecraft:jigsaw` 用方块 NBT 的 `final_state`（并按旋转变换属性）替换，生成世界里不再
+  出现 jigsaw 方块；palette 预解析成 4 个旋转对应的状态表。旋转按原版
+  `Rotation` 的坐标映射，同时变换 `facing`、`axis`、`rotation`(0–15) 以及
+  fence/pane/wall 的 north/east/south/west 连接布尔值。入口方向取自
+  `building_entrance` jigsaw 的 orientation（平原模板均为 west）。
+- 村庄接入：`VillageGenerator` 在模板包存在时用原版房屋/农田/畜栏/路灯替换手写件，
+  按“入口朝向水井”选择旋转，并用旋转后的实际 footprint 预留地块；重叠或落入水中的候选
+  最多重试 3 次（原版 jigsaw 同样会多次尝试）。放置时只对“落地列”清空 template 高度内的
+  地形（屋檐列保留原地形，不在房周挖沟），再从最低方块向下用泥土补地基（最多 8 格）。
+  模板包缺失时仍走原程序化路径，旧的 pinned 测试（1 钟/8 床/4 站点、井圈完整）不变。
+- 接线：`Game` 和 `chunk.worker` 都在创建 `NoiseChunkGenerator` 前加载模板包
+  （第 6 个构造参数）；worker 用同一套模板生成，主线程同步生成/测试可传 null。
+- 验证：`tsc` 0；新增 `test-structure-templates` 13 项全过（解析、90° 旋转位姿/朝向、
+  入口朝向、生成区块含 white_bed/wall_torch/glass_pane、0 jigsaw、跨区块一致、确定性）；
+  新增浏览器 `test-village-structures` 6/6（主线程 28 房屋模板、4 个 worker 无回退、
+  村庄 (-670,-541) 生成原版房屋、无未知方块警告）；截图 `shots/diag/village-templates.png`；
+  回归 `test-worldgen` 10/10、`test-structures` 5/5。
+- 剩余：未实现 jigsaw 街道/广场拼接（井、钟、道路仍是程序化）；其他结构族（沙漠神殿、
+  要塞、远古城市等）尚未接入；没有 beardifier 地形整平与结构方块实体（箱子战利品表）。
 
 ### 评审修复（2026-11-28，jury 第 1 轮）
 

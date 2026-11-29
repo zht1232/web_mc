@@ -85,6 +85,8 @@ npx tsx scripts/test-shipwreck.mts            # 沉船：海上/搁浅模板/船
 node scripts/test-shipwreck.mjs               # 浏览器：沉船实机 5 项 + 截图
 npx tsx scripts/test-desert-pyramid.mts       # 沙漠神殿：金字塔/装饰/TNT/宝藏室/确定性 9 项
 node scripts/test-desert-pyramid.mjs          # 浏览器：沙漠神殿实机 7 项 + 截图
+npx tsx scripts/test-jungle-temple.mts        # 丛林神庙：苔石/陷阱/密室/确定性 8 项
+node scripts/test-jungle-temple.mjs           # 浏览器：丛林神庙实机 6 项 + 截图
 node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + worker 实机村庄 7 项
 ```
 
@@ -181,6 +183,7 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 | 女巫小屋 | ✅ | 2026-11-29：`minecraft:swamp_hut` + `SwampHutPiece` 过程式移植——structure set 随机分布（spacing 32 / salt 14357620）+ 沼泽群系校验；按原版 7x7x9 小木屋逐方块生成云杉木板/原木柱/栅栏/楼梯屋顶/花盆红蘑菇/工作台/炼药锅，N/E/S/W 朝向使用原版 `getWorldX/Z` 与 mirror/rotation；地板高度取 7x9 足迹的平均 WORLD_SURFACE（水下按海平面）；女巫 + 黑猫写入区块实体记录。 |
 | 沉船 | ⚠️ | 2026-11-29：`minecraft:shipwreck` / `shipwreck_beached` 移植——1:1 权重、随机旋转、20 种船体模板，海上沉船按足迹平均 OCEAN_FLOOR 高度、搁浅船按最小 WORLD_SURFACE − 半高；模板 pivot (4,0,15)，忽略空气与结构方块。`StructureTemplate` 新增多 `palettes` 支持（沉船按木材类型有 8 套调色板，按 piece 位置稳定哈希选取）。缺口：箱子战利品表未接（3 个空箱） |
 | 沙漠神殿 | ⚠️ | 2026-11-29：`minecraft:desert_pyramid` + `DesertPyramidPiece` 过程式移植——21×21 砂岩金字塔、四角橙色陶瓦/切制砂岩装饰、隐藏宝藏室的 3×3 TNT 陷阱与 4 个箱子、楼梯与地下密室（沙堆 + 塌陷屋顶 + 可疑沙）；按足迹最低地表锚定，N/E/S/W 朝向使用原版 mirror/rotation。缺口：箱子战利品/考古战利品未接（空箱），极端沙丘地形可能半埋（原版同样按最低地表锚定） |
+| 丛林神庙 | ⚠️ | 2026-11-29：`minecraft:jungle_pyramid` + `JungleTemplePiece` 过程式移植——12×15 圆石/苔石（40%/60% 选择器）神庙、楼梯、拌线钩+拌线+发射器陷阱、隐藏活塞/拉杆/中继器密室与 2 个箱子；平均地表锚定 + 原版朝向。缺口：箱子/发射器战利品未接（空箱/空发射器），发射器不会实际发射箭（无发射器行为） |
 | 下界/末地/要塞/矿洞 | ❌ | 只有主世界 |
 | 存档 | ✅ | IndexedDB 自定义分块存储；支持 `.mca` 区域导入/导出 |
 | 存档写入安全 | ✅ | 2026-11-28 修审阅 P1：批量写入成功后才清除脏标记/登记已保存（失败批次下次重试，写入期间新增的 section 保持脏）；未激活区块不再被空实体列表覆盖；玩家存档覆盖 0–42 槽（盔甲/副手/鞍）；流浪商人报价与使用次数写入区块记录；村民/驯服宠物改为世界级快照（卸载前快照、回载时重生、死亡时清除），离开区块再保存不再丢失 |
@@ -256,7 +259,7 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 8. ~~夜间怪物装备/掉落表与自然生成权重对齐~~ ✅ 已完成原版护甲分布/武器/副手与玩家击杀稀有掉落（僵尸铁锭·胡萝卜·马铃薯、溺尸铜锭、凋灵骷髅头）；自然生成权重本就来自 vanilla `worldgen.json` 的 biome spawners。
 
 **P2（长尾一致性）**
-9. ~~村庄结构换成原版模板/更接近的拼片~~ ✅ 2026-11-29 原版 jigsaw 管线（房屋/街道/广场/农田全 NBT）+ 结构实体 + feature 装饰；~~推广到前哨站/小径遗迹~~ ✅ 同一生成器 + 递归资源包 + 空气挖掘；~~雪屋~~ ✅ 模板栈 + 地下实验室；~~女巫小屋~~ ✅ 过程式小木屋 + 女巫/猫；~~沉船~~ ✅ 海上/搁浅模板 + 多调色板；~~沙漠神殿~~ ✅ 过程式金字塔 + 宝藏室/密室；剩余：远古城市/试炼密室（需先有洞穴/深暗雕刻）、林地府邸、矿井/要塞/其他结构族。
+9. ~~村庄结构换成原版模板/更接近的拼片~~ ✅ 2026-11-29 原版 jigsaw 管线（房屋/街道/广场/农田全 NBT）+ 结构实体 + feature 装饰；~~推广到前哨站/小径遗迹~~ ✅ 同一生成器 + 递归资源包 + 空气挖掘；~~雪屋~~ ✅ 模板栈 + 地下实验室；~~女巫小屋~~ ✅ 过程式小木屋 + 女巫/猫；~~沉船~~ ✅ 海上/搁浅模板 + 多调色板；~~沙漠神殿~~ ✅ 过程式金字塔 + 宝藏室/密室；~~丛林神庙~~ ✅ 过程式神庙 + 陷阱/密室；剩余：远古城市/试炼密室（需先有洞穴/深暗雕刻）、林地府邸、矿井/要塞/其他结构族。
 10. 粒子表全量对齐；音乐曲目表。
 11. 生物群系/地形边界与 26.2 逐种子对比。
 
@@ -811,6 +814,24 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
   `test-worldgen` 10/10。
 - 剩余：箱子/考古战利品表未接（空箱、可疑沙不可刷）；极端沙丘地形下金字塔可能半埋
   （原版同样锚定最低地表，视觉受地形影响）。
+
+### 丛林神庙（2026-11-29）
+
+- 新 `JungleTempleStructureGenerator`（逐方块移植 `JungleTemplePiece.postProcess`）：
+  - `minecraft:jungle_temples` set（spacing 32 / separation 8 / salt 14357619）+ 四角
+    ≥ 海平面检查 + 丛林群系校验；
+  - 12×15 圆石/苔石神庙（原版 `MossStoneSelector`：每方块 40% 圆石 / 60% 苔石，piece 位置
+    种子确定），阶梯屋顶与装饰；
+  - 两层拌线钩 + 拌线 + 红石线 + 发射器陷阱（发射器目前为空）；
+  - 隐藏密室：苔石、雕纹石砖、拉杆、红石线、粘性活塞 ×3、中继器与主/隐藏 2 个箱子；
+  - 平均地表锚定（12×15 足迹），N/E/S/W 使用原版 `getWorldX/Z` + mirror/rotation；
+    高度查询按列 memoise。
+- 验证：`test-jungle-temple` Node **8/8**（origin -3435,146：1127 圆石/苔石、23 楼梯、
+  4 拌线钩/5 拌线/2 发射器、3 粘性活塞/3 雕纹石砖/2 箱子、确定性）；浏览器 **6/6**
+  （实机方块计数，截图 `shots/diag/jungle-temple.png`）；回归 `test-desert-pyramid` 9/9、
+  `test-shipwreck` 7/7、`test-swamp-hut` 7/7、`test-igloo` 8/8、
+  `test-structure-templates` 27/27、`test-worldgen` 10/10。
+- 剩余：箱子/发射器战利品未接；发射器没有实际发射行为；丛林树冠常遮挡外观截图。
 
 ### 评审修复（2026-11-28，jury 第 1 轮）
 

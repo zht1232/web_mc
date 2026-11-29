@@ -158,6 +158,15 @@ export interface JigsawBlock extends JigsawNbt {
   palette: number;
 }
 
+/** One entry of the template's `entities` list (StructureTemplate.StructureEntityInfo). */
+export interface StructureEntityInfo {
+  /** relative double position (entity feet) */
+  pos: [number, number, number];
+  /** relative block position, used for chunk clipping / placement decisions */
+  blockPos: [number, number, number];
+  nbt: CompoundTag;
+}
+
 export interface PlacedJigsaw {
   /** world position after the piece position offset */
   x: number; y: number; z: number;
@@ -177,6 +186,8 @@ export class StructureTemplate {
   readonly blocks: StructureBlock[];
   readonly paletteStates: number[];
   readonly jigsaws: JigsawBlock[];
+  /** villagers/animals stored with the template (vanilla `entities`) */
+  readonly entities: StructureEntityInfo[];
   /** per rotation: rotated local column (dx,dz) -> lowest block local y */
   private lowestColumns: Map<string, number>[] | null = null;
 
@@ -186,11 +197,13 @@ export class StructureTemplate {
     blocks: StructureBlock[],
     paletteStates: number[],
     jigsaws: JigsawBlock[],
+    entities: StructureEntityInfo[] = [],
   ) {
     this.size = size;
     this.blocks = blocks;
     this.paletteStates = paletteStates;
     this.jigsaws = jigsaws;
+    this.entities = entities;
   }
 
   static fromNbt(name: string, tag: CompoundTag, mc: MinecraftData): StructureTemplate {
@@ -256,7 +269,24 @@ export class StructureTemplate {
       }
       blocks.push(blockRecord);
     }
-    return new StructureTemplate(name, size, blocks, paletteStates, jigsaws);
+
+    // Vanilla loadEntities: pos/blockPos lists + the entity's own NBT compound.
+    const entities: StructureEntityInfo[] = [];
+    const entityList = tag.getList('entities');
+    if (entityList) {
+      for (let i = 0; i < entityList.size(); i++) {
+        const entry = entityList.getCompound(i);
+        if (!entry) continue;
+        const nbt = entry.getCompound('nbt');
+        if (!nbt) continue;
+        entities.push({
+          pos: readDoubleTriple(entry.getList('pos')),
+          blockPos: readDoubleTriple(entry.getList('blockPos')),
+          nbt,
+        });
+      }
+    }
+    return new StructureTemplate(name, size, blocks, paletteStates, jigsaws, entities);
   }
 
   /** [x, z] footprint after a rotation (Vanilla StructureTemplate.getSize). */
@@ -315,6 +345,19 @@ export class StructureTemplate {
     }
     return this.lowestColumns[rotation & 3];
   }
+}
+
+function tagNumber(tag: { value?: unknown } | undefined): number {
+  const value = tag?.value;
+  return typeof value === 'number' ? value : 0;
+}
+
+function readDoubleTriple(list: { get(i: number): unknown } | undefined): [number, number, number] {
+  return [
+    tagNumber(list?.get(0) as { value?: unknown }),
+    tagNumber(list?.get(1) as { value?: unknown }),
+    tagNumber(list?.get(2) as { value?: unknown }),
+  ];
 }
 
 /** public/mc/structures/index.json plus the loaded templates. */

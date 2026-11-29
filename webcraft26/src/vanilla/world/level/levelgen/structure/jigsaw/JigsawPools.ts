@@ -77,6 +77,8 @@ export interface PoolElement {
   readonly projection: Projection;
   readonly legacy: boolean;
   readonly parts: SinglePart[];
+  /** feature_pool_element only: the placed feature id */
+  readonly feature?: string;
   /** vanilla StructurePoolElement.getGroundLevelDelta */
   readonly groundLevelDelta: number;
   getSize(rotation: number): [number, number, number];
@@ -165,9 +167,12 @@ class FeatureElement implements PoolElement {
   readonly legacy = false;
   readonly parts: SinglePart[] = [];
   readonly groundLevelDelta = 1;
+  readonly feature: string;
   /** vanilla FeaturePoolElement has a zero-size box (1 block at the position) */
   getSize(): [number, number, number] { return [0, 0, 0]; }
-  constructor(readonly projection: Projection, readonly feature: string, private readonly mc: MinecraftData) {}
+  constructor(readonly projection: Projection, feature: string, private readonly mc: MinecraftData) {
+    this.feature = feature;
+  }
 
   getBoundingBox(position: { x: number; y: number; z: number }): BoundingBox {
     return boxFromCorners(position.x, position.y, position.z, position.x, position.y, position.z);
@@ -267,7 +272,8 @@ export class JigsawPools {
     const projection: Projection = json?.projection === 'terrain_matching' ? 'terrain_matching' : 'rigid';
     if (type === 'empty_pool_element' || !json) return EMPTY_ELEMENT;
     if (type === 'feature_pool_element') {
-      return new FeatureElement(projection, (json.feature ?? '').replace(/^minecraft:/, ''), this.mc);
+      // keep the namespace: FeatureRegistry resolves placed features by their full key
+      return new FeatureElement(projection, json.feature ?? '', this.mc);
     }
     if (type === 'list_pool_element') {
       return new ListElement(projection, (json.elements ?? []).map((e) => this.parseElement(e)));

@@ -122,7 +122,7 @@ const SEED = 0x2602c0den;
 const probe = new NoiseChunkGenerator(mc, data, SEED, 'overworld', false);
 const jigsaw = new JigsawVillageGenerator(
   mc, extractJigsawData(data as unknown as Record<string, unknown>), assets, SEED, -64, 320,
-  (x, z) => probe.computeSurfaceHeightFast(x, z) + 1,
+  (x, z) => probe.computeExactSurfaceHeight(x, z) + 1,
   (x, y, z) => probe.biomeName(probe.getBiome(x, y, z)),
 );
 
@@ -154,7 +154,8 @@ check('layout has the town centre', countMatching('/town_centers/') === 1, `coun
 check('layout has streets and houses', countMatching('/streets/') > 5 && countMatching('/houses/') >= 4,
   `streets=${countMatching('/streets/')} houses=${countMatching('/houses/')}`);
 check('layout includes feature connectors (decor)', partNames.some((n) => n === 'feature'),
-  `feature=${countMatching('feature')}`);
+  `feature=${countMatching('feature')} [${layout.pieces.filter((p) => p.element.kind === 'feature')
+    .map((p) => `${p.element.feature}@${p.position.x},${p.position.y},${p.position.z}`).join(', ')}]`);
 const signature = (l: NonNullable<typeof layout>): string => JSON.stringify(l.pieces.map((p) => ({
   name: p.element.parts[0]?.template.name ?? p.element.kind,
   position: p.position, rotation: p.rotation, box: p.box,
@@ -181,7 +182,10 @@ const getBlock = (x: number, y: number, z: number): number => {
 };
 
 {
-  const counts: Record<string, number> = { beds: 0, glass_pane: 0, wall_torch: 0, bell: 0, dirt_path: 0, jigsaw: 0 };
+  const counts: Record<string, number> = {
+    beds: 0, glass_pane: 0, wall_torch: 0, bell: 0, dirt_path: 0, jigsaw: 0,
+    hay_block: 0, oak_log: 0, oak_leaves: 0, dandelion: 0, poppy: 0,
+  };
   for (const chunk of chunks.values()) {
     for (const section of chunk.sections) {
       if (!section) continue;
@@ -193,14 +197,58 @@ const getBlock = (x: number, y: number, z: number): number => {
         else if (n === 'bell') counts.bell++;
         else if (n === 'dirt_path') counts.dirt_path++;
         else if (n === 'jigsaw') counts.jigsaw++;
+        else if (n === 'hay_block') counts.hay_block++;
+        else if (n === 'oak_log') counts.oak_log++;
+        else if (n === 'oak_leaves') counts.oak_leaves++;
+        else if (n === 'dandelion') counts.dandelion++;
+        else if (n === 'poppy') counts.poppy++;
       }
     }
   }
   check('vanilla village blocks appear in generated chunks',
     counts.beds > 0 && counts.glass_pane > 0 && counts.wall_torch > 0 && counts.dirt_path > 10,
     JSON.stringify(counts));
+  check('feature-pool decor materialises (hay piles)', counts.hay_block > 0, `hay_block=${counts.hay_block}`);
   check('meeting point bell is generated', counts.bell >= 1, `bell=${counts.bell}`);
   check('no technical jigsaw blocks leak into the world', counts.jigsaw === 0, `jigsaw=${counts.jigsaw}`);
+}
+
+{
+  // Structure entities (vanilla `entities` list) are recorded once, in the chunk owning blockPos.
+  const entityCounts: Record<string, number> = {};
+  const seen = new Set<string>();
+  let duplicates = 0;
+  let total = 0;
+  for (const chunk of chunks.values()) {
+    for (const rec of chunk.entities) {
+      total++;
+      entityCounts[rec.type] = (entityCounts[rec.type] ?? 0) + 1;
+      const key = `${rec.type}|${rec.x.toFixed(3)}|${rec.y.toFixed(3)}|${rec.z.toFixed(3)}`;
+      if (seen.has(key)) duplicates++;
+      seen.add(key);
+    }
+  }
+  check('village template entities materialise', total > 0 && (entityCounts.villager ?? 0) > 0,
+    `${JSON.stringify(entityCounts)} total=${total}`);
+  check('village animals / golems / cats materialise',
+    (entityCounts.cat ?? 0) > 0 && (entityCounts.iron_golem ?? 0) > 0,
+    `cats=${entityCounts.cat ?? 0} golems=${entityCounts.iron_golem ?? 0}`);
+  check('structure entities are recorded exactly once', duplicates === 0, `duplicates=${duplicates}`);
+
+  const unemployed = templates.get('village/plains/villagers/unemployed')!;
+  const villagerNbt = unemployed.entities[0]?.nbt;
+  check('villager template carries VillagerData',
+    unemployed.entities.length === 1
+    && villagerNbt?.getString('id') === 'minecraft:villager'
+    && villagerNbt?.getCompound('VillagerData')?.getString('type') === 'minecraft:plains',
+    `${unemployed.entities.length} entities`);
+
+  const cat = templates.get('village/common/animals/cat_black')!;
+  check('cat template carries variant/CollarColor',
+    cat.entities.length === 1
+    && cat.entities[0].nbt.getString('variant') === 'minecraft:black'
+    && cat.entities[0].nbt.getByte('CollarColor') === 14,
+    `variant=${cat.entities[0]?.nbt.getString('variant')}`);
 }
 
 {
@@ -262,6 +310,9 @@ const getBlock = (x: number, y: number, z: number): number => {
   gen2.generateChunk(b);
   check('template-driven generation is deterministic', hashChunk(a) === hashChunk(b),
     `${hashChunk(a)} vs ${hashChunk(b)}`);
+  check('structure entity records are deterministic',
+    JSON.stringify(a.entities) === JSON.stringify(b.entities),
+    `${a.entities.length} vs ${b.entities.length}`);
 }
 
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} FAILURES`);

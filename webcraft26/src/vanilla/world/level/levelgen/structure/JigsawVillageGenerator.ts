@@ -17,9 +17,13 @@
 import { MinecraftData } from '../../block/state/BlockState.js';
 import type { LevelChunk } from '../../chunk/LevelChunk.js';
 import type { ChunkBlockAccess } from '../ChunkBlockAccess.js';
+import type { CompoundTag } from '../../../../nbt/CompoundTag.js';
+import type { SavedChunkEntity } from '../../storage/SavedChunkEntity.js';
+import { wrapDegrees } from '../../../../core/Mth.js';
 import {
   RandomSpreadPlacement, StructureRandom,
-} from './RandomSpreadPlacement.js';import {
+} from './RandomSpreadPlacement.js';
+import {
   rotateState, type BoundingBox, type StructureAssets, type StructureTemplate,
   boxIntersects,
 } from './StructureTemplate.js';
@@ -28,11 +32,14 @@ import {
 } from './jigsaw/JigsawPools.js';
 import { addPieces, type Piece, type JigsawPlacementOptions } from './jigsaw/JigsawPlacement.js';
 import { builtinProcessors, gravityProcessor, type ProcessorWorld, type StructureProcessor } from './jigsaw/Processors.js';
+import type { FeatureRandom } from '../feature/WorldgenRandom.js';
 
 /** Structures can reach max_distance_from_center (80 blocks) plus a template's own width. */
 const VILLAGE_REACH = 6;
 /** Beam height approximation from vanilla beard_thin; also the old procedural fill cap. */
 const FOUNDATION_DEPTH = 12;
+/** Feature pool elements can write this far around their connector (count + random_offset). */
+const FEATURE_REACH = 16;
 
 export interface VillageLayout {
   originChunkX: number;
@@ -85,6 +92,13 @@ export class JigsawVillageGenerator {
   private readonly data: JigsawData;
   private readonly assets: StructureAssets;
   private readonly placement: RandomSpreadPlacement;
+
+  /**
+   * Set by NoiseChunkGenerator: runs a FeaturePoolElement's placed feature (village decor trees,
+   * flower patches, hay/ice piles) with writes clipped to the chunk being materialised.
+   */
+  structureFeaturePlacer:
+    ((chunk: LevelChunk, feature: string, random: FeatureRandom, x: number, y: number, z: number) => boolean) | null = null;
 
   private firstFreeHeight = (x: number, z: number): number => {
     const key = (x + 33554432) * 67108864 + (z + 33554432);
@@ -217,7 +231,14 @@ export class JigsawVillageGenerator {
         maxX: cx * 16 + 15, maxY: this.maxY - 1, maxZ: cz * 16 + 15,
       };
       for (const piece of layout.pieces) {
-        if (!boxIntersects(piece.box, chunkBox)) continue;
+        // Feature elements are zero-size; also re-run the ones near the chunk so canopies and
+        // scattered patches straddling the border are materialised on both sides.
+        const reach = piece.element.kind === 'feature' ? FEATURE_REACH : 0;
+        const box = reach > 0 ? {
+          minX: piece.box.minX - reach, minY: piece.box.minY - reach, minZ: piece.box.minZ - reach,
+          maxX: piece.box.maxX + reach, maxY: piece.box.maxY + reach, maxZ: piece.box.maxZ + reach,
+        } : piece.box;
+        if (!boxIntersects(box, chunkBox)) continue;
         if (this.placePiece(piece, layout, chunk, access, heightCache)) wrote = true;
       }
     }
@@ -255,6 +276,16 @@ export class JigsawVillageGenerator {
     let wrote = false;
     for (const part of piece.element.parts) {
       wrote = this.placePart(piece, part, layout, chunk, access, world) || wrote;
+    }
+    if (piece.element.kind === 'feature' && piece.element.feature && this.structureFeaturePlacer) {
+      // Vanilla FeaturePoolElement.place runs the placed feature at the connector position.
+      // The per-piece random is derived from the piece position so every chunk that re-runs
+      // this feature sees the same tree/patch and only contributes its own clipped slice.
+      const pos = piece.position;
+      const random = new StructureRandom();
+      random.setLargeFeatureWithSalt(this.seed, pos.x, pos.z, pos.y * 31 + hashName(piece.element.feature));
+      this.structureFeaturePlacer(chunk, piece.element.feature, random, pos.x, pos.y, pos.z);
+      wrote = true;
     }
     return wrote;
   }
@@ -337,6 +368,24 @@ export class JigsawVillageGenerator {
       }
       void nbt;
     }
+    // Structure entities (villagers, cats, animals, golems) stored in the template. Vanilla
+    // placeEntities clips by the piece's chunk bounding box, so only the chunk that owns the
+    // entity's blockPos records it; the record is spawned when the chunk becomes active.
+    for (const info of template.entities) {
+      const [bx, , bz] = rotateLocal(info.blockPos[0], info.blockPos[1], info.blockPos[2], rotation);
+      const blockWorldX = piece.position.x + bx;
+      const blockWorldZ = piece.position.z + bz;
+      if (blockWorldX < minX || blockWorldX > maxX || blockWorldZ < minZ || blockWorldZ > maxZ) continue;
+      const [px, py, pz] = rotateLocal(info.pos[0], info.pos[1], info.pos[2], rotation);
+      const record = structureEntityRecord(
+        info.nbt,
+        piece.position.x + px, piece.position.y + py, piece.position.z + pz,
+        rotation,
+      );
+      if (!record) continue;
+      chunk.entities.push(record);
+      wrote = true;
+    }
     // Foundation: only under columns the building stands on (lowest template cell within the
     // bottom two layers); roof overhangs keep the terrain below them.
     if (adaptation) {
@@ -376,6 +425,68 @@ function rotateLocal(x: number, y: number, z: number, rotation: number): [number
     case 3: return [z, y, -x];
     default: return [x, y, z];
   }
+}
+
+/** Entity types this port can create from a structure template. */
+const STRUCTURE_ENTITY_TYPES = new Set([
+  'villager', 'zombie_villager', 'cat', 'iron_golem', 'cow', 'pig', 'sheep',
+]);function listNumber(list: { get(i: number): unknown } | undefined, index: number): number {
+  const tag = list?.get(index) as { value?: unknown } | undefined;
+  return typeof tag?.value === 'number' ? tag.value : 0;
+}
+
+/** Stable per-feature salt (FNV-1a) so each decor connector gets its own deterministic random. */
+function hashName(name: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < name.length; i++) {
+    h ^= name.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h | 0;
+}
+
+/**
+ * Converts a template entity NBT compound into the compact chunk record the client spawns.
+ * Mirrors StructureTemplate.placeEntities: world yaw = wrap(Rotation[0] + rotation * 90).
+ */
+export function structureEntityRecord(
+  nbt: CompoundTag,
+  x: number, y: number, z: number,
+  rotation: number,
+): SavedChunkEntity | null {
+  const type = (nbt.getString('id') ?? '').replace(/^minecraft:/, '');
+  if (!STRUCTURE_ENTITY_TYPES.has(type)) return null;
+  const rotationList = nbt.getList('Rotation');
+  const record: SavedChunkEntity = {
+    type, x, y, z,
+    yaw: wrapDegrees(listNumber(rotationList, 0) + rotation * 90),
+    pitch: listNumber(rotationList, 1),
+    vx: 0, vy: 0, vz: 0,
+  };
+  const health = nbt.getFloat('Health');
+  if (health !== undefined && health > 0) record.health = health;
+
+  const data: Record<string, unknown> = {};
+  const age = nbt.getInt('Age');
+  if (age !== undefined) data.age = age;
+  if (type === 'villager') {
+    const villagerData = nbt.getCompound('VillagerData');
+    if (villagerData) {
+      data.villagerType = (villagerData.getString('type') ?? 'minecraft:plains').replace(/^minecraft:/, '');
+      data.profession = (villagerData.getString('profession') ?? 'minecraft:none').replace(/^minecraft:/, '');
+      data.professionLevel = villagerData.getInt('level') ?? 1;
+    }
+  } else if (type === 'sheep') {
+    const color = nbt.getByte('Color');
+    if (color !== undefined) data.woolColor = color;
+    const sheared = nbt.getByte('Sheared');
+    if (sheared !== undefined) data.sheared = sheared !== 0;
+  } else if (type === 'iron_golem') {
+    const playerCreated = nbt.getByte('PlayerCreated');
+    if (playerCreated !== undefined) data.playerCreated = playerCreated !== 0;
+  }
+  if (Object.keys(data).length > 0) record.data = data;
+  return record;
 }
 
 /** Builds the JigsawData view over the full worldgen.json (typed as unknown at the boundary). */

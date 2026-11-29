@@ -2082,6 +2082,14 @@ export class Game {
     const data = rec.data ?? {};
     if (e instanceof Mob) {
       if (typeof data.age === 'number') e.setAge(data.age);
+      if (e instanceof Villager) {
+        // Structure villagers (village NBT) spawn with their biome type, profession and level.
+        if (typeof data.villagerType === 'string') e.villagerType = data.villagerType;
+        if (typeof data.profession === 'string') e.profession = data.profession;
+        if (typeof data.professionLevel === 'number') {
+          e.professionLevel = Math.max(1, Math.min(5, data.professionLevel));
+        }
+      }
       if (e instanceof Sheep) {
         if (typeof data.woolColor === 'number') e.woolColor = data.woolColor;
         if (data.sheared === true || data.sheared === 1) e.sheared = true;

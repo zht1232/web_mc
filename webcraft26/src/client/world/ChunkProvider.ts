@@ -17,6 +17,7 @@
 
 import type { MinecraftData } from '../../vanilla/world/level/block/state/BlockState.js';
 import type { ClientLevel } from '../../vanilla/world/level/ClientLevel.js';
+import type { SavedChunkEntity } from '../../vanilla/world/level/storage/SavedChunkEntity.js';
 import { LevelChunk, SECTION_VOLUME } from '../../vanilla/world/level/chunk/LevelChunk.js';
 import { chunkKey } from '../../vanilla/core/Geometry.js';
 
@@ -41,12 +42,16 @@ interface FinishedChunk {
   job: Job;
   states: Uint16Array;
   biomes: Uint8Array | null;
+  entities: SavedChunkEntity[];
   genMs: number;
 }
 
 type WorkerOut =
   | { type: 'ready' }
-  | { type: 'chunk'; id: number; cx: number; cz: number; states: Uint16Array; biomes?: Uint8Array; genMs?: number }
+  | {
+    type: 'chunk'; id: number; cx: number; cz: number;
+    states: Uint16Array; biomes?: Uint8Array; entities?: SavedChunkEntity[]; genMs?: number;
+  }
   | { type: 'error'; id: number; message: string; stack?: string };
 
 /** Binary min-heap on `priority`. Small (a few hundred entries) but hot: every tick pushes. */
@@ -220,6 +225,7 @@ export class ChunkProvider {
             job: entry.job,
             states: msg.states,
             biomes: msg.biomes ?? null,
+            entities: msg.entities ?? [],
             genMs: msg.genMs ?? 0,
           });
         }
@@ -375,6 +381,12 @@ export class ChunkProvider {
     }
 
     chunk.recalcHeightmaps();
+    // Structure entities recorded during generation (villages); spawned by
+    // Game.activateSavedChunkEntities once the chunk enters the render distance.
+    if (item.entities.length > 0) {
+      chunk.entities = item.entities;
+      chunk.hadEntities = true;
+    }
 
     // addChunk runs the light engine; that (not the palette copy) is most of the apply cost
     level.addChunk(chunk);

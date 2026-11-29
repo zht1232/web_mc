@@ -239,7 +239,10 @@ export class NoiseChunkGenerator {
       ? new JigsawVillageGenerator(
         mc, jigsawData, structureAssets, seed,
         settings.noise.min_y, settings.noise.min_y + settings.noise.height,
-        (x, z) => this.computeSurfaceHeightFast(x, z) + 1,
+        // Vanilla WORLD_SURFACE_WG is exact at worldgen time. The preliminary+24 shortcut can
+        // start BELOW a steep surface and then report a block deep inside the hill, which
+        // buries whole street pieces; these come from a small memoised set of columns.
+        (x, z) => this.computeExactSurfaceHeight(x, z) + 1,
         (x, y, z) => this.biomeName(this.getBiome(x, y, z)),
       )
       : null;
@@ -358,6 +361,15 @@ export class NoiseChunkGenerator {
     this.featureGenerator = features
       ? new FeatureGenerator(mc, data, seed, { getBiome: (x, y, z) => this.getBiome(x, y, z) })
       : null;
+    if (this.jigsawVillageGenerator && this.featureGenerator) {
+      // Feature-pool decor (village trees, flower patches, hay/ice piles) runs during the
+      // structure step through the same clipped feature view as the decoration pass.
+      const featureGenerator = this.featureGenerator;
+      this.jigsawVillageGenerator.structureFeaturePlacer = (chunk, feature, random, x, y, z) =>
+        featureGenerator.placeStructureFeature(
+          chunk, (fx, fz) => this.getSurfaceHeight(fx, fz) + 1, feature, random, x, y, z,
+        );
+    }
   }
 
   get seaLevelY(): number { return this.seaLevel; }
@@ -403,6 +415,8 @@ export class NoiseChunkGenerator {
     // decoration). The jigsaw generator materialises the vanilla village piece list; the
     // procedural generator is the fallback when the template pack is missing.
     if (this.jigsawVillageGenerator) {
+      // Structure decor features read heights through FeaturePlacer, which uses the heightmaps.
+      chunk.recalcHeightmaps();
       this.jigsawVillageGenerator.generateInto(chunk, access);
     } else if (this.villageGenerator) {
       this.villageGenerator.generateInto(this.worldSeed, chunk, access, (x, z) => this.computeExactSurfaceHeight(x, z), (x, y, z) => this.biomeName(this.getBiome(x, y, z)));

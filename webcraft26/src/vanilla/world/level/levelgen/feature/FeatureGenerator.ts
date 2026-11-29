@@ -21,6 +21,7 @@ import type { BlockTagData } from './BlockTags.js';
 import { FeaturePlacer } from './FeaturePlacer.js';
 import { FeatureRegistry } from './FeatureRegistry.js';
 import { WorldgenRandom } from './WorldgenRandom.js';
+import type { FeatureRandom } from './WorldgenRandom.js';
 
 /** Optional constructor dependencies (NoiseChunkGenerator supplies getBiome). */
 export interface FeatureGeneratorDeps {
@@ -140,8 +141,22 @@ export class FeatureGenerator {
     }
   }
 
-  /** Biomes present in a source chunk's 16x16 footprint (4x4 quart samples). */
-  private sampleBiomes(originX: number, originZ: number): Set<number> {
+  /**
+   * Runs a placed feature during the structure step (vanilla FeaturePoolElement.place: the
+   * village jigsaw decor trees/flower patches/hay piles). Writes are clipped to the target
+   * chunk, exactly like the decoration pass, so neighbouring chunks can re-run the same feature
+   * with the same seed and receive their own slice.
+   */
+  placeStructureFeature(
+    chunk: LevelChunk, surface: (x: number, z: number) => number,
+    feature: string, random: FeatureRandom, x: number, y: number, z: number,
+  ): boolean {
+    this.placer.setSurface(surface);
+    this.placer.beginTarget(chunk);
+    return this.registry.runPlaced(this.placer, feature, random, feature, x, y, z);
+  }
+
+  /** Biomes present in a source chunk's 16x16 footprint (4x4 quart samples). */  private sampleBiomes(originX: number, originZ: number): Set<number> {
     const ids = new Set<number>();
     for (let i = 0; i < 4; i++) {
       for (let j = 0; j < 4; j++) {

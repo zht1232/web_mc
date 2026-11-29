@@ -66,8 +66,8 @@ try {
   }, [CX, CZ]);
   await page.waitForFunction(([cx, cz]) => {
     const level = window.__mc.level;
-    for (let dx = -2; dx <= 2; dx++) {
-      for (let dz = -2; dz <= 2; dz++) if (!level.hasChunk(cx + dx, cz + dz)) return false;
+    for (let dx = -4; dx <= 4; dx++) {
+      for (let dz = -4; dz <= 4; dz++) if (!level.hasChunk(cx + dx, cz + dz)) return false;
     }
     return true;
   }, [CX, CZ], { timeout: 180000 });
@@ -75,7 +75,7 @@ try {
 
   const counts = await ev(([cx, cz]) => {
     const m = window.__mc;
-    const out = { beds: 0, glass_pane: 0, wall_torch: 0, bell: 0, dirt_path: 0, jigsaw: 0 };
+    const out = { beds: 0, glass_pane: 0, wall_torch: 0, bell: 0, dirt_path: 0, jigsaw: 0, hay_block: 0 };
     for (let x = cx * 16 - 48; x <= cx * 16 + 64; x++) {
       for (let z = cz * 16 - 48; z <= cz * 16 + 64; z++) {
         for (let y = 55; y <= 95; y++) {
@@ -88,6 +88,7 @@ try {
           else if (name === 'bell') out.bell++;
           else if (name === 'dirt_path') out.dirt_path++;
           else if (name === 'jigsaw') out.jigsaw++;
+          else if (name === 'hay_block') out.hay_block++;
         }
       }
     }
@@ -99,7 +100,37 @@ try {
     counts);
   check('meeting-point bell is present', counts.bell >= 1, { bell: counts.bell });
   check('no jigsaw blocks leak into the level', counts.jigsaw === 0, { jigsaw: counts.jigsaw });
+  check('feature-pool decor (hay piles) is materialised', counts.hay_block > 0, { hay_block: counts.hay_block });
   check('no unknown template blocks were warned about', warnings.length === 0, warnings.slice(0, 3));
+
+  // Structure entities recorded by the chunk workers must reach the live entity manager.
+  const entities = await ev(([cx, cz]) => {
+    const m = window.__mc;
+    const kinds = new Set(['villager', 'zombie_villager', 'cat', 'iron_golem', 'cow', 'pig', 'sheep']);
+    const out = { counts: {}, villagers: [], total: 0 };
+    for (const e of m.entityManager.getEntities()) {
+      if (e.isRemoved()) continue;
+      const name = e.type.name.replace(/^minecraft:/, '');
+      if (!kinds.has(name)) continue;
+      if (Math.abs(e.x - (cx * 16 + 8)) > 96 || Math.abs(e.z - (cz * 16 + 8)) > 96) continue;
+      out.counts[name] = (out.counts[name] ?? 0) + 1;
+      out.total++;
+      if (name === 'villager' && out.villagers.length < 8) {
+        out.villagers.push({
+          profession: e.profession, type: e.villagerType, baby: e.isBaby(),
+          x: Math.round(e.x), y: Math.round(e.y), z: Math.round(e.z),
+        });
+      }
+    }
+    return out;
+  }, [CX, CZ]);
+  console.log('      village entities: ' + JSON.stringify(entities));
+  check('structure villagers spawn in the village', (entities.counts.villager ?? 0) > 0, entities.counts);
+  check('village cats / iron golem spawn', (entities.counts.cat ?? 0) + (entities.counts.iron_golem ?? 0) > 0,
+    entities.counts);
+  check('spawned villagers are standing on village ground',
+    entities.villagers.length === 0 || entities.villagers.every((v) => v.y > 50 && v.y < 110),
+    entities.villagers);
 
   // Street-level screenshot of the village for visual review.
   const shot = await ev(([cx, cz]) => {

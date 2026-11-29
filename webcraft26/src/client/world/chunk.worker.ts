@@ -105,7 +105,8 @@ function generate(id: number, cx: number, cz: number): void {
   // Transfer both buffers: the structured clone would copy ~200 KB per chunk, which at
   // several chunks per frame is exactly the kind of GC churn we are trying to avoid.
   // The arrays are freshly allocated per chunk, so detaching them here is harmless.
-  ctx.postMessage({ type: 'chunk', id, cx, cz, states, biomes, genMs }, [
+  // Structure entities (villagers/animals) ride along as plain records.
+  ctx.postMessage({ type: 'chunk', id, cx, cz, states, biomes, entities: chunk.entities, genMs }, [
     states.buffer,
     biomes.buffer,
   ]);

@@ -50,6 +50,7 @@ import { JigsawStructuresGenerator, extractJigsawData } from './structure/Jigsaw
 import { IglooStructureGenerator } from './structure/IglooStructureGenerator.js';
 import { SwampHutStructureGenerator } from './structure/SwampHutStructureGenerator.js';
 import { ShipwreckStructureGenerator } from './structure/ShipwreckStructureGenerator.js';
+import { DesertPyramidStructureGenerator } from './structure/DesertPyramidStructureGenerator.js';
 import type { StructureWorldgenJson } from './structure/jigsaw/JigsawPools.js';
 
 const MASK64 = (1n << 64n) - 1n;
@@ -226,6 +227,8 @@ export class NoiseChunkGenerator {
   private readonly swampHutGenerator: SwampHutStructureGenerator | null;
   /** shipwrecks (ocean / beached template lists) */
   private readonly shipwreckGenerator: ShipwreckStructureGenerator | null;
+  /** procedural desert pyramid (treasure room + cellar) */
+  private readonly desertPyramidGenerator: DesertPyramidStructureGenerator | null;
 
   /** world seed, needed by the structure placement RNGs */
   private readonly worldSeed: bigint;
@@ -271,6 +274,14 @@ export class NoiseChunkGenerator {
       ? new ShipwreckStructureGenerator(
         mc, structureAssets.templates, data as unknown as StructureWorldgenJson,
         structureAssets.biomeTags, seed,
+        settings.noise.min_y, settings.noise.min_y + settings.noise.height, settings.sea_level,
+        (x, z) => this.computeExactSurfaceHeight(x, z) + 1,
+        (x, y, z) => this.biomeName(this.getBiome(x, y, z)),
+      )
+      : null;
+    this.desertPyramidGenerator = features && structureAssets
+      ? new DesertPyramidStructureGenerator(
+        mc, data as unknown as StructureWorldgenJson, structureAssets.biomeTags, seed,
         settings.noise.min_y, settings.noise.min_y + settings.noise.height, settings.sea_level,
         (x, z) => this.computeExactSurfaceHeight(x, z) + 1,
         (x, y, z) => this.biomeName(this.getBiome(x, y, z)),
@@ -460,6 +471,7 @@ export class NoiseChunkGenerator {
     if (this.iglooGenerator) this.iglooGenerator.generateInto(chunk, access);
     if (this.swampHutGenerator) this.swampHutGenerator.generateInto(chunk, access);
     if (this.shipwreckGenerator) this.shipwreckGenerator.generateInto(chunk, access);
+    if (this.desertPyramidGenerator) this.desertPyramidGenerator.generateInto(chunk, access);
 
     // Feature decoration (trees, grass, flowers, ore, springs, snow). It runs after the surface
     // rules and before the final recalcHeightmaps; FeatureGenerator primes the heightmaps itself.

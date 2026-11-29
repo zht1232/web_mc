@@ -77,6 +77,8 @@ node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/de
 npx tsx scripts/test-structure-templates.mts  # 原版 jigsaw 村庄：模板/拼装/实体/装饰/跨区块/确定性 27 项
 npx tsx scripts/test-jigsaw-structures.mts    # 前哨站/小径遗迹：拼装/方块/空气挖掘/确定性 10 项
 node scripts/test-jigsaw-structures.mjs       # 浏览器：前哨站 + 小径遗迹实机 9 项 + 截图
+npx tsx scripts/test-igloo.mts                # 雪屋：顶部/竖井/实验室/实体/确定性 8 项
+node scripts/test-igloo.mjs                   # 浏览器：雪屋实机 6 项 + 截图
 node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + worker 实机村庄 7 项
 ```
 
@@ -169,6 +171,7 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 | 树木/花草/矿/湖/甘蔗等 feature | ✅ | `features/` 22 种 |
 | 村庄 | ✅ | 2026-11-29：原版 **jigsaw 管线**移植（structure set 随机分布 + 5 种村庄按权重抽取 + template pool/processor/BFS 拼装），城镇中心/街道/房屋/农田/广场全部来自 jar 内 478 个 NBT；模板缺失时回退程序化村庄。结构自带实体（村民/僵尸村民/猫/铁傀儡/牛羊猪）与 feature 装饰（橡树/云杉/金合欢、花丛、干草堆/西瓜/南瓜/冰/雪/仙人掌）已物化并随区块存档；WORLD_SURFACE_WG 改用精确密度扫描，修掉快速近似把整段街道埋进山体的问题 |
 | 掠夺者前哨站 / 小径遗迹 | ⚠️ | 2026-11-29：jigsaw 生成器推广到主世界全部已接入结构 set（村庄 + 前哨站 + 小径遗迹），资源包递归提取 573 模板（912 KB）。前哨站生成瞭望塔/平台/帐篷/笼子（笼内铁傀儡实体），小径遗迹生成泥砖/陶瓦/砂砾废墟；非 legacy 元素开始放置空气方块以挖空地形。缺口：前哨站不生成掠夺者（缺 `PillagerOutpostStructure.afterPlace` 与掠夺者 AI/弩），小径遗迹的 `bury` 地形埋藏与考古战利品未实现 |
+| 雪屋 | ⚠️ | 2026-11-29：`minecraft:igloo` + `IglooPieces` 移植——structure set 随机分布、随机旋转、50% 概率生成 4–11 段梯子竖井与地下实验室；每个 piece 按原版把入口列投影到 WORLD_SURFACE_WG；顶部模板（雪块/冰/红床）与地下室（石砖/苔石砖/梯子）均来自 jar 内 `igloo/top|middle|bottom`，实验室的村民+僵尸村民实体随区块存档。缺口：地下室箱子战利品未接（模板箱子为空） |
 | 下界/末地/要塞/矿洞 | ❌ | 只有主世界 |
 | 存档 | ✅ | IndexedDB 自定义分块存储；支持 `.mca` 区域导入/导出 |
 | 存档写入安全 | ✅ | 2026-11-28 修审阅 P1：批量写入成功后才清除脏标记/登记已保存（失败批次下次重试，写入期间新增的 section 保持脏）；未激活区块不再被空实体列表覆盖；玩家存档覆盖 0–42 槽（盔甲/副手/鞍）；流浪商人报价与使用次数写入区块记录；村民/驯服宠物改为世界级快照（卸载前快照、回载时重生、死亡时清除），离开区块再保存不再丢失 |
@@ -244,7 +247,7 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 8. ~~夜间怪物装备/掉落表与自然生成权重对齐~~ ✅ 已完成原版护甲分布/武器/副手与玩家击杀稀有掉落（僵尸铁锭·胡萝卜·马铃薯、溺尸铜锭、凋灵骷髅头）；自然生成权重本就来自 vanilla `worldgen.json` 的 biome spawners。
 
 **P2（长尾一致性）**
-9. ~~村庄结构换成原版模板/更接近的拼片~~ ✅ 2026-11-29 原版 jigsaw 管线（房屋/街道/广场/农田全 NBT）+ 结构实体 + feature 装饰；~~推广到前哨站/小径遗迹~~ ✅ 同一生成器 + 递归资源包 + 空气挖掘；剩余：远古城市/试炼密室（需先有洞穴/深暗雕刻）、林地府邸、矿井/要塞/其他结构族。
+9. ~~村庄结构换成原版模板/更接近的拼片~~ ✅ 2026-11-29 原版 jigsaw 管线（房屋/街道/广场/农田全 NBT）+ 结构实体 + feature 装饰；~~推广到前哨站/小径遗迹~~ ✅ 同一生成器 + 递归资源包 + 空气挖掘；~~雪屋~~ ✅ 模板栈 + 地下实验室；剩余：远古城市/试炼密室（需先有洞穴/深暗雕刻）、林地府邸、矿井/要塞/其他结构族。
 10. 粒子表全量对齐；音乐曲目表。
 11. 生物群系/地形边界与 26.2 逐种子对比。
 
@@ -729,6 +732,22 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
   `test-structure-templates` 27/27、`test-worldgen` 10/10、`test-structures` 5/5。
 - 剩余：远古城市/试炼密室需要先实现洞穴/深暗雕刻与 pool alias；林地府邸（非 jigsaw）与矿井/要塞
   仍未接入；前哨站没有掠夺者（缺 afterPlace 与掠夺者 AI）。
+
+### 雪屋（2026-11-29）
+
+- 资源：`build-structures.mjs` 增加非 jigsaw 模板表（`minecraft:igloo` → `igloo/top|middle|bottom`
+  + `#minecraft:has_structure/igloo` 标签），资源包 576 模板。
+- 新 `IglooStructureGenerator`：随机分布（spacing 32 / separation 8 / salt 14357618）+
+  群系校验（区块中心地表）+ 随机旋转；50% 概率按原版顺序抽 4–11 段竖井，底部放实验室模板；
+  每个 piece 用原版 rotation pivot（top 3,5,5 / middle 1,3,1 / bottom 3,6,7）与入口列
+  `WORLD_SURFACE_WG` 投影调整高度；空气单元照常放置，`structure_block` 数据标记跳过。
+- 实体：实验室 `igloo/bottom` 的村民 + 僵尸村民通过 `structureEntityRecord` 写入 `chunk.entities`，
+  随区块存档并激活（浏览器实测各 1 只）。
+- 验证：`test-igloo` Node **8/8**（origin -12732,-11319：顶部雪块/冰/红床，地下室 164 石砖 +
+  19 梯子，村民/僵尸村民记录，0 structure_block，确定性）；浏览器 **6/6**（实机方块 + 实体，
+  截图 `shots/diag/igloo.png`）；回归 `test-structure-templates` 27/27（576 模板）、
+  `test-jigsaw-structures` 10/10、`test-worldgen` 10/10（40.3 normalised ms/chunk）。
+- 剩余：地下室箱子战利品表未接（箱子为空）；陡坡上的雪屋与地图原型一样可能半埋进山体。
 
 ### 评审修复（2026-11-28，jury 第 1 轮）
 

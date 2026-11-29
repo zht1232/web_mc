@@ -47,6 +47,8 @@ import { FeatureGenerator } from './feature/FeatureGenerator.js';
 import { VillageGenerator } from './structure/VillageGenerator.js';
 import type { StructureAssets } from './structure/StructureTemplate.js';
 import { JigsawStructuresGenerator, extractJigsawData } from './structure/JigsawStructuresGenerator.js';
+import { IglooStructureGenerator } from './structure/IglooStructureGenerator.js';
+import type { StructureWorldgenJson } from './structure/jigsaw/JigsawPools.js';
 
 const MASK64 = (1n << 64n) - 1n;
 
@@ -216,6 +218,8 @@ export class NoiseChunkGenerator {
   private readonly villageGenerator: VillageGenerator;
   /** vanilla jigsaw structures from the structure template pack; preferred when available */
   private readonly jigsawStructureGenerator: JigsawStructuresGenerator | null;
+  /** igloo template stack (top + optional ladder shaft + laboratory) */
+  private readonly iglooGenerator: IglooStructureGenerator | null;
 
   /** world seed, needed by the structure placement RNGs */
   private readonly worldSeed: bigint;
@@ -249,6 +253,15 @@ export class NoiseChunkGenerator {
     this.villageGenerator = features && !this.jigsawStructureGenerator
       ? new VillageGenerator(mc, settings.sea_level, settings.noise.min_y, settings.noise.min_y + settings.noise.height)
       : null as unknown as VillageGenerator;
+    this.iglooGenerator = features && structureAssets
+      ? new IglooStructureGenerator(
+        mc, data as unknown as StructureWorldgenJson,
+        structureAssets, seed,
+        settings.noise.min_y, settings.noise.min_y + settings.noise.height,
+        (x, z) => this.computeExactSurfaceHeight(x, z) + 1,
+        (x, y, z) => this.biomeName(this.getBiome(x, y, z)),
+      )
+      : null;
 
     this.minY = settings.noise.min_y;
     this.height = settings.noise.height;
@@ -421,6 +434,7 @@ export class NoiseChunkGenerator {
     } else if (this.villageGenerator) {
       this.villageGenerator.generateInto(this.worldSeed, chunk, access, (x, z) => this.computeExactSurfaceHeight(x, z), (x, y, z) => this.biomeName(this.getBiome(x, y, z)));
     }
+    if (this.iglooGenerator) this.iglooGenerator.generateInto(chunk, access);
 
     // Feature decoration (trees, grass, flowers, ore, springs, snow). It runs after the surface
     // rules and before the final recalcHeightmaps; FeatureGenerator primes the heightmaps itself.

@@ -31,6 +31,11 @@ const SUPPORTED_POOL_PREFIXES = [
   'minecraft:trail_ruins/',
 ];
 
+/** Non-jigsaw structures whose templates are placed directly by dedicated generators. */
+const LEGACY_TEMPLATES = {
+  'minecraft:igloo': ['igloo/top', 'igloo/middle', 'igloo/bottom'],
+};
+
 function readZipEntries(file) {
   const buf = fs.readFileSync(file);
   // EOCD: signature 0x06054b50, scanned backwards (comment length up to 65535).
@@ -152,23 +157,32 @@ function main() {
 
   // 1. supported jigsaw structures: start pools + biome gates (from the data pack itself)
   const startPools = new Set();
+  const legacyTemplates = new Set();
   const biomeTags = {};
   let structures = 0;
   for (const [name, entry] of entries) {
     if (!/^data\/minecraft\/worldgen\/structure\/.+\.json$/.test(name)) continue;
     const structure = JSON.parse(unzip(entry).toString('utf8'));
-    if (structure.type !== 'minecraft:jigsaw') continue;
-    const startPool = String(structure.start_pool ?? '');
-    if (!SUPPORTED_POOL_PREFIXES.some((prefix) => startPool.startsWith(prefix))) continue;
-    structures++;
-    startPools.add(bare(startPool));
+    if (structure.type === 'minecraft:jigsaw') {
+      const startPool = String(structure.start_pool ?? '');
+      if (!SUPPORTED_POOL_PREFIXES.some((prefix) => startPool.startsWith(prefix))) continue;
+      structures++;
+      startPools.add(bare(startPool));
+    } else if (LEGACY_TEMPLATES[structure.type]) {
+      structures++;
+      for (const rel of LEGACY_TEMPLATES[structure.type]) legacyTemplates.add(rel);
+    } else {
+      continue;
+    }
     const tag = structure.biomes;
     if (typeof tag === 'string' && tag.startsWith('#')) biomeTags[tag] = resolveBiomeTag(tag, entries);
   }
-  if (!startPools.size) throw new Error('no supported jigsaw structures found in the jar');
+  if (!startPools.size && !legacyTemplates.size) {
+    throw new Error('no supported structures found in the jar');
+  }
 
   // 2. walk pools -> templates -> jigsaw child pools until the closure is complete
-  const locations = new Set();
+  const locations = new Set(legacyTemplates);
   const templatesSeen = new Set();
   const poolsSeen = new Set();
   const missingPools = [];

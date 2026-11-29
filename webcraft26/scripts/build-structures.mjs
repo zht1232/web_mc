@@ -45,10 +45,21 @@ const SHIPWRECK_TEMPLATES = [
   'shipwreck/rightsideup_full_degraded', 'shipwreck/rightsideup_fronthalf_degraded',
   'shipwreck/rightsideup_backhalf_degraded',
 ];
+const OCEAN_RUIN_TEMPLATES = [
+  ...['warm_1', 'warm_2', 'warm_3', 'warm_4', 'warm_5', 'warm_6', 'warm_7', 'warm_8'].map((n) => `underwater_ruin/${n}`),
+  ...['brick_1', 'brick_2', 'brick_3', 'brick_4', 'brick_5', 'brick_6', 'brick_7', 'brick_8'].map((n) => `underwater_ruin/${n}`),
+  ...['cracked_1', 'cracked_2', 'cracked_3', 'cracked_4', 'cracked_5', 'cracked_6', 'cracked_7', 'cracked_8'].map((n) => `underwater_ruin/${n}`),
+  ...['mossy_1', 'mossy_2', 'mossy_3', 'mossy_4', 'mossy_5', 'mossy_6', 'mossy_7', 'mossy_8'].map((n) => `underwater_ruin/${n}`),
+  ...['big_brick_1', 'big_brick_2', 'big_brick_3', 'big_brick_8'].map((n) => `underwater_ruin/${n}`),
+  ...['big_mossy_1', 'big_mossy_2', 'big_mossy_3', 'big_mossy_8'].map((n) => `underwater_ruin/${n}`),
+  ...['big_cracked_1', 'big_cracked_2', 'big_cracked_3', 'big_cracked_8'].map((n) => `underwater_ruin/${n}`),
+  ...['big_warm_4', 'big_warm_5', 'big_warm_6', 'big_warm_7'].map((n) => `underwater_ruin/${n}`),
+];
 const LEGACY_TEMPLATES = {
   'minecraft:igloo': ['igloo/top', 'igloo/middle', 'igloo/bottom'],
   'minecraft:shipwreck': SHIPWRECK_TEMPLATES,
   'minecraft:shipwreck_beached': SHIPWRECK_TEMPLATES,
+  'minecraft:ocean_ruin': OCEAN_RUIN_TEMPLATES,
 };
 
 function readZipEntries(file) {

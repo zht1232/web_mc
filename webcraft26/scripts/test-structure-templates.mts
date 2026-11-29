@@ -72,7 +72,7 @@ for (let s = 0; s < mc.stateCount; s++) nameOf[s] = mc.blockOf(s).name;
 // ------------------------------------------------------------------ [1] parsing
 
 {
-  check('structure template pack extracted', templates.size === 596, `templates=${templates.size}`);
+  check('structure template pack extracted', templates.size === 644, `templates=${templates.size}`);
   const house = templates.get('village/plains/houses/plains_small_house_1');
   check('small house parsed', !!house && house.size[0] === 7 && house.size[1] === 7 && house.size[2] === 7,
     house ? `size=${house.size} blocks=${house.blocks.length} jigsaws=${house.jigsaws.length}` : 'missing');

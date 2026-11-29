@@ -42,7 +42,7 @@ try {
   const loaded = await ev(() => {
     const m = window.__mc;
     return {
-      jigsaw: !!m.generator?.jigsawVillageGenerator,
+      jigsaw: !!m.generator?.jigsawStructureGenerator,
       workers: m.chunkProvider?.workerCount ?? -1,
       fallback: m.chunkProvider?.fallbackReason ?? '?',
     };

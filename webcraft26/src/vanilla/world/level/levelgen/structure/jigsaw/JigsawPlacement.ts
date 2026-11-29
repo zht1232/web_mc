@@ -38,6 +38,13 @@ export interface JigsawPlacementOptions {
   /** first free height (WORLD_SURFACE_WG): top solid block + 1 */
   firstFreeHeight(x: number, z: number): number;
   expansionHack: boolean;
+  /** JigsawStructure.start_jigsaw_name: anchor the start piece on this connector */
+  startJigsawName?: string | null;
+  /**
+   * Vanilla checks the structure's biome tag on the GenerationStub position before the piece
+   * BFS runs (the builder is lazy). Returning false here skips a full assembly.
+   */
+  validStart?: (position: { x: number; y: number; z: number }) => boolean;
 }
 
 /** Vanilla Shape-based free space: a root AABB with already placed boxes subtracted. */
@@ -266,7 +273,26 @@ export function addPieces(
   const centerElement = pools.getRandomTemplate(startPoolId, random);
   if (centerElement === EMPTY_ELEMENT) return null;
 
-  const centerPiece = makePiece(centerElement, startPosition, centerRotation);
+  // JigsawStructure.start_jigsaw_name: find the named connector in the start piece and use it
+  // as the anchor (JigsawPlacement.addPieces adjusts the template position around it).
+  let localAnchor = { x: 0, y: 0, z: 0 };
+  if (options.startJigsawName) {
+    const jigsaws = centerElement.getShuffledJigsawBlocks(startPosition, centerRotation, random);
+    const anchor = jigsaws.find((j) => j.nbt.name === options.startJigsawName);
+    if (!anchor) return null;
+    localAnchor = {
+      x: anchor.x - startPosition.x,
+      y: anchor.y - startPosition.y,
+      z: anchor.z - startPosition.z,
+    };
+  }
+  const adjustedPosition = {
+    x: startPosition.x - localAnchor.x,
+    y: startPosition.y - localAnchor.y,
+    z: startPosition.z - localAnchor.z,
+  };
+
+  const centerPiece = makePiece(centerElement, adjustedPosition, centerRotation);
   let box = centerPiece.box;
   const centerX = Math.trunc((box.maxX + box.minX) / 2);
   const centerZ = Math.trunc((box.maxZ + box.minZ) / 2);
@@ -277,8 +303,11 @@ export function addPieces(
   movePiece(centerPiece, 0, bottomY - oldGroundY, 0);
   box = centerPiece.box;
 
-  // dimension padding is ZERO for villages; the build-height check is therefore a no-op
-  const centerY = bottomY;
+  // dimension padding is ZERO for the structures wired in so far; the build-height check is
+  // therefore a no-op.
+  const centerY = bottomY + localAnchor.y;
+  const position = { x: centerX, y: centerY, z: centerZ };
+  if (options.validStart && !options.validStart(position)) return null;
   const pieces: Piece[] = [centerPiece];
   if (maxDepth > 0) {
     const free = new FreeSpace(
@@ -300,7 +329,7 @@ export function addPieces(
   }
   return {
     pieces,
-    position: { x: centerX, y: centerY, z: centerZ },
+    position,
     centerBox: box,
   };
 }

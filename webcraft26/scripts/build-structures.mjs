@@ -1,14 +1,14 @@
-// Extracts the structure templates needed by the jigsaw village generator from the user's own
-// Minecraft 26.2 client jar into public/mc/structures/, plus the biome tags the village
-// structures gate on.
+// Extracts the structure templates needed by the jigsaw structure generator from the user's own
+// Minecraft 26.2 client jar into public/mc/structures/, plus the biome tags the structures gate on.
 //
 //   node scripts/build-structures.mjs
 //   MC_JAR=path/to/client.jar node scripts/build-structures.mjs
 //
 // The jar is read with a minimal zip reader (central directory + zlib inflateRawSync) so the
-// script has no dependencies. The template set is derived from the jar's own
-// data/minecraft/worldgen/template_pool/village/**/*.json (every element location), so the
-// runtime index always matches the data pack. Structure NBTs are themselves gzipped and are
+// script has no dependencies. Starting from every supported jigsaw structure's start_pool, the
+// script walks template pools recursively: pool JSON elements -> template NBT -> jigsaw block
+// `pool` references -> child pools. This mirrors the runtime jigsaw BFS, so the extracted pack
+// always contains every template a reachable pool can ask for. NBTs are gzipped in the jar and
 // copied verbatim. The generated tree is gitignored, like every other asset under public/mc.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,8 +19,17 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
 const JAR = process.env.MC_JAR || path.resolve(root, '../_src/thirdparty/thirdparty/client-26.2.jar');
 const OUT = path.join(root, 'public/mc/structures');
-/** Only the village packs are wired into worldgen so far. */
-const VILLAGE_POOL_PREFIX = 'minecraft:village/';
+
+/**
+ * Overworld jigsaw structure families wired into worldgen. Ancient cities/trial chambers are
+ * still excluded: both rely on underground cave carving (deep dark / encapsulate) that this
+ * port does not generate yet. Nether/End families (bastion) have no dimension yet.
+ */
+const SUPPORTED_POOL_PREFIXES = [
+  'minecraft:village/',
+  'minecraft:pillager_outpost/',
+  'minecraft:trail_ruins/',
+];
 
 function readZipEntries(file) {
   const buf = fs.readFileSync(file);
@@ -62,9 +71,57 @@ function readJson(entries, name) {
   return JSON.parse(unzip(entry).toString('utf8'));
 }
 
+/** Minimal NBT reader: enough to walk template `blocks` and read each jigsaw's `pool`. */
+function parseNbt(buf) {
+  let off = 0;
+  const i16 = () => { const v = buf.readInt16BE(off); off += 2; return v; };
+  const i32 = () => { const v = buf.readInt32BE(off); off += 4; return v; };
+  const str = () => {
+    const n = buf.readUInt16BE(off); off += 2;
+    const s = buf.toString('utf8', off, off + n); off += n;
+    return s;
+  };
+  const payload = (type) => {
+    switch (type) {
+      case 0: return null;
+      case 1: return buf[off++];
+      case 2: return i16();
+      case 3: return i32();
+      case 4: { const v = buf.readBigInt64BE(off); off += 8; return v; }
+      case 5: { const v = buf.readFloatBE(off); off += 4; return v; }
+      case 6: { const v = buf.readDoubleBE(off); off += 8; return v; }
+      case 7: { const n = i32(); off += n; return null; }
+      case 8: return str();
+      case 9: {
+        const elementType = buf[off++];
+        const n = i32();
+        const out = [];
+        for (let i = 0; i < n; i++) out.push(payload(elementType));
+        return out;
+      }
+      case 10: {
+        const out = {};
+        for (;;) {
+          const t = buf[off++];
+          if (t === 0) break;
+          const name = str();
+          out[name] = payload(t);
+        }
+        return out;
+      }
+      case 11: { const n = i32(); off += n * 4; return null; }
+      case 12: { const n = i32(); off += n * 8; return null; }
+      default: throw new Error('unknown NBT tag type ' + type);
+    }
+  };
+  const type = buf[off++];
+  if (type === 0) return {};
+  str(); // root name
+  return payload(type);
+}
+
 /** Every template location a pool element references (list elements recurse). */
 function elementLocations(element, out) {
-  const type = element?.element_type ?? '';
   if (typeof element?.location === 'string') out.add(element.location.replace(/^minecraft:/, ''));
   if (Array.isArray(element?.elements)) {
     for (const child of element.elements) elementLocations(child.element ?? child, out);
@@ -87,58 +144,93 @@ function resolveBiomeTag(tagId, entries, seen = new Set()) {
   return out;
 }
 
+function bare(id) { return String(id).replace(/^minecraft:/, ''); }
+
 function main() {
   if (!fs.existsSync(JAR)) throw new Error('client jar not found: ' + JAR + ' (set MC_JAR)');
   const entries = readZipEntries(JAR);
 
-  // 1. template locations from every village template pool in the jar's data pack
-  const locations = new Set();
-  let pools = 0;
-  for (const [name, entry] of entries) {
-    const m = /^data\/minecraft\/worldgen\/template_pool\/(.+)\.json$/.exec(name);
-    if (!m || !(`minecraft:${m[1]}`.startsWith(VILLAGE_POOL_PREFIX))) continue;
-    const pool = JSON.parse(unzip(entry).toString('utf8'));
-    pools++;
-    for (const element of pool.elements ?? []) elementLocations(element.element ?? element, locations);
-  }
-  if (!locations.size) throw new Error('no village template locations found in the jar');
-
-  // 2. biome gates of the village structures
+  // 1. supported jigsaw structures: start pools + biome gates (from the data pack itself)
+  const startPools = new Set();
   const biomeTags = {};
   let structures = 0;
   for (const [name, entry] of entries) {
-    const m = /^data\/minecraft\/worldgen\/structure\/(.+)\.json$/.exec(name);
-    if (!m) continue;
+    if (!/^data\/minecraft\/worldgen\/structure\/.+\.json$/.test(name)) continue;
     const structure = JSON.parse(unzip(entry).toString('utf8'));
     if (structure.type !== 'minecraft:jigsaw') continue;
-    if (!String(structure.start_pool ?? '').startsWith(VILLAGE_POOL_PREFIX)) continue;
+    const startPool = String(structure.start_pool ?? '');
+    if (!SUPPORTED_POOL_PREFIXES.some((prefix) => startPool.startsWith(prefix))) continue;
     structures++;
+    startPools.add(bare(startPool));
     const tag = structure.biomes;
     if (typeof tag === 'string' && tag.startsWith('#')) biomeTags[tag] = resolveBiomeTag(tag, entries);
+  }
+  if (!startPools.size) throw new Error('no supported jigsaw structures found in the jar');
+
+  // 2. walk pools -> templates -> jigsaw child pools until the closure is complete
+  const locations = new Set();
+  const templatesSeen = new Set();
+  const poolsSeen = new Set();
+  const missingPools = [];
+  const missingTemplates = [];
+  const poolQueue = [...startPools];
+
+  const collectPool = (poolId) => {
+    const id = bare(poolId);
+    if (!id || poolsSeen.has(id)) return;
+    poolsSeen.add(id);
+    const entry = entries.get(`data/minecraft/worldgen/template_pool/${id}.json`);
+    if (!entry) { missingPools.push(id); return; }
+    const pool = JSON.parse(unzip(entry).toString('utf8'));
+    for (const raw of pool.elements ?? []) elementLocations(raw.element ?? raw, locations);
+    if (typeof pool.fallback === 'string') poolQueue.push(pool.fallback);
+  };
+
+  // Child pool ids live inside the templates' jigsaw block NBT, so scan each new template.
+  const scanTemplatePools = (rel) => {
+    if (templatesSeen.has(rel)) return;
+    templatesSeen.add(rel);
+    const entry = entries.get(`data/minecraft/structure/${rel}.nbt`);
+    if (!entry) { missingTemplates.push(rel); return; }
+    let tag;
+    try {
+      // The jar entry is the gzipped .nbt payload; parseNbt wants the raw NBT stream.
+      tag = parseNbt(zlib.gunzipSync(unzip(entry)));
+    } catch (err) {
+      console.log(`  NBT parse failed: ${rel}: ${err.message}`);
+      return;
+    }
+    for (const block of tag.blocks ?? []) {
+      const nbt = block?.nbt;
+      if (nbt && typeof nbt.pool === 'string') poolQueue.push(nbt.pool);
+    }
+  };
+
+  while (poolQueue.length) {
+    collectPool(poolQueue.shift());
+    const added = [...locations].filter((loc) => !templatesSeen.has(loc));
+    for (const rel of added) scanTemplatePools(rel);
   }
 
   // 3. copy the NBT files
   fs.rmSync(OUT, { recursive: true, force: true });
   fs.mkdirSync(OUT, { recursive: true });
   let bytes = 0;
-  const missing = [];
-  const templates = [...locations].sort();
+  const templates = [...locations].filter((n) => !missingTemplates.includes(n)).sort();
   for (const rel of templates) {
-    const jarName = `data/minecraft/structure/${rel}.nbt`;
-    const entry = entries.get(jarName);
-    if (!entry) { missing.push(rel); continue; }
+    const entry = entries.get(`data/minecraft/structure/${rel}.nbt`);
     const dest = path.join(OUT, `${rel}.nbt`);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     const data = unzip(entry);
     fs.writeFileSync(dest, data);
     bytes += data.length;
   }
-  const present = templates.filter((n) => !missing.includes(n));
-  const index = { version: '26.2', templates: present, biomeTags };
+  const index = { version: '26.2', templates, biomeTags };
   fs.writeFileSync(path.join(OUT, 'index.json'), JSON.stringify(index));
-  console.log(`structures: ${pools} pools, ${structures} biome-gated structures, `
-    + `${present.length} templates (${(bytes / 1024).toFixed(0)} KB), `
-    + `missing=${missing.length ? missing.join(',') : 0}`);
+  console.log(`structures: ${structures} supported, ${poolsSeen.size} pools, `
+    + `${templates.length} templates (${(bytes / 1024).toFixed(0)} KB)`);
+  if (missingPools.length) console.log(`  missing pools: ${missingPools.slice(0, 10).join(', ')}`);
+  if (missingTemplates.length) console.log(`  missing templates: ${missingTemplates.slice(0, 10).join(', ')}`);
   for (const [tag, biomes] of Object.entries(biomeTags)) console.log(`  ${tag}: ${biomes.length} biomes`);
 }
 

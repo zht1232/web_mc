@@ -185,6 +185,8 @@ export class StructureTemplate {
   readonly size: [number, number, number];
   readonly blocks: StructureBlock[];
   readonly paletteStates: number[];
+  /** palette index -> the entry is air/cave_air/void_air (placed only by non-legacy elements) */
+  readonly paletteAir: boolean[];
   readonly jigsaws: JigsawBlock[];
   /** villagers/animals stored with the template (vanilla `entities`) */
   readonly entities: StructureEntityInfo[];
@@ -198,12 +200,14 @@ export class StructureTemplate {
     paletteStates: number[],
     jigsaws: JigsawBlock[],
     entities: StructureEntityInfo[] = [],
+    paletteAir: boolean[] = [],
   ) {
     this.size = size;
     this.blocks = blocks;
     this.paletteStates = paletteStates;
     this.jigsaws = jigsaws;
     this.entities = entities;
+    this.paletteAir = paletteAir;
   }
 
   static fromNbt(name: string, tag: CompoundTag, mc: MinecraftData): StructureTemplate {
@@ -217,6 +221,7 @@ export class StructureTemplate {
     if (!paletteTag || !blocksTag) throw new Error(`${name}: missing palette/blocks`);
 
     const paletteStates: number[] = [];
+    const paletteAir: boolean[] = [];
     const paletteInfo: { name: string; props: Record<string, string> }[] = [];
     for (let i = 0; i < paletteTag.size(); i++) {
       const entry = paletteTag.getCompound(i);
@@ -224,8 +229,9 @@ export class StructureTemplate {
       const propTag = entry?.getCompound('Properties');
       if (propTag) for (const key of propTag.keySet()) props[key] = propTag.getString(key) ?? '';
       const blockName = (entry?.getString('Name') ?? 'minecraft:air').replace(/^minecraft:/, '');
+      const air = blockName === 'air' || blockName === 'cave_air' || blockName === 'void_air';
       let state = -1;
-      if (blockName !== 'air' && blockName !== 'cave_air' && blockName !== 'void_air' && blockName !== 'structure_void') {
+      if (!air && blockName !== 'structure_void') {
         try {
           state = mc.stateOf(blockName, props);
         } catch {
@@ -233,6 +239,7 @@ export class StructureTemplate {
         }
       }
       paletteStates.push(state);
+      paletteAir.push(air);
       paletteInfo.push({ name: blockName, props });
     }
 
@@ -244,7 +251,9 @@ export class StructureTemplate {
       const pos = block.getList('pos');
       const palette = block.getInt('state') ?? 0;
       if (!pos || pos.size() < 3) continue;
-      if (paletteStates[palette] === undefined || paletteStates[palette] < 0) continue; // air / unknown
+      // Air cells are kept: legacy elements ignore them via BlockIgnoreProcessor, while plain
+      // single_pool_elements must place them so a structure can carve terrain (outposts, ruins).
+      if (paletteStates[palette] === undefined) continue;
       const x = pos.getInt(0) ?? 0;
       const y = pos.getInt(1) ?? 0;
       const z = pos.getInt(2) ?? 0;
@@ -286,7 +295,7 @@ export class StructureTemplate {
         });
       }
     }
-    return new StructureTemplate(name, size, blocks, paletteStates, jigsaws, entities);
+    return new StructureTemplate(name, size, blocks, paletteStates, jigsaws, entities, paletteAir);
   }
 
   /** [x, z] footprint after a rotation (Vanilla StructureTemplate.getSize). */
@@ -335,6 +344,7 @@ export class StructureTemplate {
       this.lowestColumns = [0, 1, 2, 3].map((r) => {
         const map = new Map<string, number>();
         for (const b of this.blocks) {
+          if (this.paletteAir[b.palette]) continue; // air does not define the ground columns
           const [dx, , dz] = StructureTemplate.transform(b.x, b.y, b.z, r);
           const key = `${dx},${dz}`;
           const lowest = map.get(key);
@@ -369,8 +379,12 @@ export interface StructureAssets {
 }
 
 /**
- * Loads the village template pack. Returns null when it was not generated, in which case the
- * generator falls back to the procedural village pieces.
+ * Loads the structure template pack (villages + outposts + trail ruins). Returns null when it was
+ * not generated, in which case the generator falls back to the procedural village pieces.
+ *
+ * The pack is ~570 small files; each worker used to fire them all at once, which intermittently
+ * failed with "Failed to fetch" at 4 workers x 573 requests. Keep a small concurrency window and
+ * one retry for transient network errors instead.
  */
 export async function loadStructureAssets(base: string, mc: MinecraftData): Promise<StructureAssets | null> {
   const root = `${base}/structures`;
@@ -378,12 +392,31 @@ export async function loadStructureAssets(base: string, mc: MinecraftData): Prom
     const res = await fetch(`${root}/index.json`);
     if (!res.ok) return null;
     const index = await res.json() as { templates: string[]; biomeTags: Record<string, string[]> };
-    const entries = await Promise.all(index.templates.map(async (name) => {
-      const nbtRes = await fetch(`${root}/${name}.nbt`);
-      if (!nbtRes.ok) throw new Error(`${name}: HTTP ${nbtRes.status}`);
-      const bytes = new Uint8Array(await nbtRes.arrayBuffer());
-      return [name, StructureTemplate.fromNbt(name, await readCompressed(bytes), mc)] as const;
-    }));
+    const names = index.templates ?? [];
+    const entries: [string, StructureTemplate][] = new Array(names.length);
+    let cursor = 0;
+    const loadOne = async (name: string): Promise<[string, StructureTemplate]> => {
+      let lastError: Error | null = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const nbtRes = await fetch(`${root}/${name}.nbt`);
+          if (!nbtRes.ok) throw new Error(`${name}: HTTP ${nbtRes.status}`);
+          const bytes = new Uint8Array(await nbtRes.arrayBuffer());
+          return [name, StructureTemplate.fromNbt(name, await readCompressed(bytes), mc)];
+        } catch (err) {
+          lastError = err as Error;
+        }
+      }
+      throw new Error(`${name}: ${lastError?.message ?? 'fetch failed'}`);
+    };
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        const i = cursor++;
+        if (i >= names.length) return;
+        entries[i] = await loadOne(names[i]);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(12, names.length) }, worker));
     return {
       templates: new Map(entries),
       biomeTags: index.biomeTags ?? {},

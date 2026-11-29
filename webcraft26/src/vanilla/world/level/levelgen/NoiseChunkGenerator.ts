@@ -46,7 +46,7 @@ import { FluidPicker, FluidStatus } from './aquifer/Aquifer.js';
 import { FeatureGenerator } from './feature/FeatureGenerator.js';
 import { VillageGenerator } from './structure/VillageGenerator.js';
 import type { StructureAssets } from './structure/StructureTemplate.js';
-import { JigsawVillageGenerator, extractJigsawData } from './structure/JigsawVillageGenerator.js';
+import { JigsawStructuresGenerator, extractJigsawData } from './structure/JigsawStructuresGenerator.js';
 
 const MASK64 = (1n << 64n) - 1n;
 
@@ -214,8 +214,8 @@ export class NoiseChunkGenerator {
 
   /** structure step (villages); null when disabled for tests */
   private readonly villageGenerator: VillageGenerator;
-  /** vanilla jigsaw villages from the structure template pack; preferred when available */
-  private readonly jigsawVillageGenerator: JigsawVillageGenerator | null;
+  /** vanilla jigsaw structures from the structure template pack; preferred when available */
+  private readonly jigsawStructureGenerator: JigsawStructuresGenerator | null;
 
   /** world seed, needed by the structure placement RNGs */
   private readonly worldSeed: bigint;
@@ -235,8 +235,8 @@ export class NoiseChunkGenerator {
     if (!settings) throw new Error(`unknown noise preset ${preset}`);
     this.settings = settings;
     const jigsawData = extractJigsawData(data as unknown as Record<string, unknown>);
-    this.jigsawVillageGenerator = features && structureAssets && jigsawData.set
-      ? new JigsawVillageGenerator(
+    this.jigsawStructureGenerator = features && structureAssets && jigsawData.sets.length > 0
+      ? new JigsawStructuresGenerator(
         mc, jigsawData, structureAssets, seed,
         settings.noise.min_y, settings.noise.min_y + settings.noise.height,
         // Vanilla WORLD_SURFACE_WG is exact at worldgen time. The preliminary+24 shortcut can
@@ -246,7 +246,7 @@ export class NoiseChunkGenerator {
         (x, y, z) => this.biomeName(this.getBiome(x, y, z)),
       )
       : null;
-    this.villageGenerator = features && !this.jigsawVillageGenerator
+    this.villageGenerator = features && !this.jigsawStructureGenerator
       ? new VillageGenerator(mc, settings.sea_level, settings.noise.min_y, settings.noise.min_y + settings.noise.height)
       : null as unknown as VillageGenerator;
 
@@ -361,11 +361,11 @@ export class NoiseChunkGenerator {
     this.featureGenerator = features
       ? new FeatureGenerator(mc, data, seed, { getBiome: (x, y, z) => this.getBiome(x, y, z) })
       : null;
-    if (this.jigsawVillageGenerator && this.featureGenerator) {
+    if (this.jigsawStructureGenerator && this.featureGenerator) {
       // Feature-pool decor (village trees, flower patches, hay/ice piles) runs during the
       // structure step through the same clipped feature view as the decoration pass.
       const featureGenerator = this.featureGenerator;
-      this.jigsawVillageGenerator.structureFeaturePlacer = (chunk, feature, random, x, y, z) =>
+      this.jigsawStructureGenerator.structureFeaturePlacer = (chunk, feature, random, x, y, z) =>
         featureGenerator.placeStructureFeature(
           chunk, (fx, fz) => this.getSurfaceHeight(fx, fz) + 1, feature, random, x, y, z,
         );
@@ -414,10 +414,10 @@ export class NoiseChunkGenerator {
     // Structures (vanilla order: structure step runs after the surface rules, before feature
     // decoration). The jigsaw generator materialises the vanilla village piece list; the
     // procedural generator is the fallback when the template pack is missing.
-    if (this.jigsawVillageGenerator) {
+    if (this.jigsawStructureGenerator) {
       // Structure decor features read heights through FeaturePlacer, which uses the heightmaps.
       chunk.recalcHeightmaps();
-      this.jigsawVillageGenerator.generateInto(chunk, access);
+      this.jigsawStructureGenerator.generateInto(chunk, access);
     } else if (this.villageGenerator) {
       this.villageGenerator.generateInto(this.worldSeed, chunk, access, (x, z) => this.computeExactSurfaceHeight(x, z), (x, y, z) => this.biomeName(this.getBiome(x, y, z)));
     }

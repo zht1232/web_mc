@@ -75,6 +75,8 @@ npx tsx scripts/_test-runjump.mts             # 跑跳物理
 node scripts/smoke.mjs                        # 19 场景浏览器冒烟
 node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/death/shadow）
 npx tsx scripts/test-structure-templates.mts  # 原版 jigsaw 村庄：模板/拼装/实体/装饰/跨区块/确定性 27 项
+npx tsx scripts/test-jigsaw-structures.mts    # 前哨站/小径遗迹：拼装/方块/空气挖掘/确定性 10 项
+node scripts/test-jigsaw-structures.mjs       # 浏览器：前哨站 + 小径遗迹实机 9 项 + 截图
 node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + worker 实机村庄 7 项
 ```
 
@@ -166,6 +168,7 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 | 密度噪声地形 / 生物群系 / 含水层 / 地表规则 | ✅ | `NoiseChunkGenerator` |
 | 树木/花草/矿/湖/甘蔗等 feature | ✅ | `features/` 22 种 |
 | 村庄 | ✅ | 2026-11-29：原版 **jigsaw 管线**移植（structure set 随机分布 + 5 种村庄按权重抽取 + template pool/processor/BFS 拼装），城镇中心/街道/房屋/农田/广场全部来自 jar 内 478 个 NBT；模板缺失时回退程序化村庄。结构自带实体（村民/僵尸村民/猫/铁傀儡/牛羊猪）与 feature 装饰（橡树/云杉/金合欢、花丛、干草堆/西瓜/南瓜/冰/雪/仙人掌）已物化并随区块存档；WORLD_SURFACE_WG 改用精确密度扫描，修掉快速近似把整段街道埋进山体的问题 |
+| 掠夺者前哨站 / 小径遗迹 | ⚠️ | 2026-11-29：jigsaw 生成器推广到主世界全部已接入结构 set（村庄 + 前哨站 + 小径遗迹），资源包递归提取 573 模板（912 KB）。前哨站生成瞭望塔/平台/帐篷/笼子（笼内铁傀儡实体），小径遗迹生成泥砖/陶瓦/砂砾废墟；非 legacy 元素开始放置空气方块以挖空地形。缺口：前哨站不生成掠夺者（缺 `PillagerOutpostStructure.afterPlace` 与掠夺者 AI/弩），小径遗迹的 `bury` 地形埋藏与考古战利品未实现 |
 | 下界/末地/要塞/矿洞 | ❌ | 只有主世界 |
 | 存档 | ✅ | IndexedDB 自定义分块存储；支持 `.mca` 区域导入/导出 |
 | 存档写入安全 | ✅ | 2026-11-28 修审阅 P1：批量写入成功后才清除脏标记/登记已保存（失败批次下次重试，写入期间新增的 section 保持脏）；未激活区块不再被空实体列表覆盖；玩家存档覆盖 0–42 槽（盔甲/副手/鞍）；流浪商人报价与使用次数写入区块记录；村民/驯服宠物改为世界级快照（卸载前快照、回载时重生、死亡时清除），离开区块再保存不再丢失 |
@@ -241,7 +244,7 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 8. ~~夜间怪物装备/掉落表与自然生成权重对齐~~ ✅ 已完成原版护甲分布/武器/副手与玩家击杀稀有掉落（僵尸铁锭·胡萝卜·马铃薯、溺尸铜锭、凋灵骷髅头）；自然生成权重本就来自 vanilla `worldgen.json` 的 biome spawners。
 
 **P2（长尾一致性）**
-9. ~~村庄结构换成原版模板/更接近的拼片~~ ✅ 2026-11-29 原版 jigsaw 管线（房屋/街道/广场/农田全 NBT）+ 结构实体 + feature 装饰；剩余：矿洞/要塞/其他结构族。
+9. ~~村庄结构换成原版模板/更接近的拼片~~ ✅ 2026-11-29 原版 jigsaw 管线（房屋/街道/广场/农田全 NBT）+ 结构实体 + feature 装饰；~~推广到前哨站/小径遗迹~~ ✅ 同一生成器 + 递归资源包 + 空气挖掘；剩余：远古城市/试炼密室（需先有洞穴/深暗雕刻）、林地府邸、矿井/要塞/其他结构族。
 10. 粒子表全量对齐；音乐曲目表。
 11. 生物群系/地形边界与 26.2 逐种子对比。
 
@@ -700,6 +703,32 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 - 验证：`test-structure-templates` 27/27（新增 7 项实体/装饰断言）；浏览器
   `test-village-structures` 11/11（新增实体/干草堆/扩到 ±4 区块加载）；截图
   `shots/diag/village-templates.png`。
+
+### 通用 jigsaw 结构族（2026-11-29）
+
+- 资源：`build-structures.mjs` 改为从每个受支持结构 JSON 的 `start_pool` 出发递归收集——pool JSON
+  元素 → NBT → jigsaw `pool` 引用 → 子 pool，闭包式提取，共 **573 模板（912 KB）/ 73 pools**
+  （村庄 478 + 前哨站 11 + 小径遗迹 84）；同时解析三个 `has_structure/*` 生物群系标签。
+  内置最小 NBT 读取器只用于扫描 jigsaw 池引用，不引入依赖。
+- 生成器：`JigsawVillageGenerator` 推广为 `JigsawStructuresGenerator`，一次处理 worldgen.json 中
+  所有 `random_spread`（linear）结构 set：每个 set 独立 spacing/separation/salt/reach，村庄/前哨站/
+  小径遗迹各自按权重无放回抽取并做生物群系校验；区块物化时收集所有 set 中与区块相交的 piece。
+- 原版语义补齐：
+  - `start_jigsaw_name` 锚点（JigsawPlacement.getRandomNamedJigsaw）已实现；
+  - `start_height` 支持 absolute 与 uniform provider（试炼密室预留）；
+  - 生物群系校验前移到 piece BFS 之前（对齐 vanilla 的惰性 GenerationStub），
+    避免为无效候选装配整座结构——世界生成基准从 71.2 恢复到 46.3 normalised ms/chunk；
+  - 模板现在保留空气单元：legacy 元素由 `BlockIgnoreProcessor` 继续忽略空气（村庄行为不变），
+    `single_pool_element` 会写入空气，前哨站塔身/小径废墟因此能正确挖空地形（实测 3189/3569 空气单元）。
+  - `loadStructureAssets` 改为 12 并发 + 1 次重试：4 个 worker × 573 并发请求此前会间歇性
+    “Failed to fetch” 并回退程序化村庄。
+- 验证：`test-jigsaw-structures` Node **10/10**（前哨站 origin -370,-184：10 pieces、347 深色橡木
+  木板/207 苔石/8 旗帜；小径遗迹 origin -774,-727：19 pieces、346 泥砖；0 jigsaw；确定性）；
+  浏览器 `test-jigsaw-structures` **9/9**（前哨站实时方块 + 笼中 2 只铁傀儡、小径遗迹泥砖，
+  截图 `shots/diag/outpost.png`、`trail-ruins.png`）；村庄回归 `test-village-structures` 11/11、
+  `test-structure-templates` 27/27、`test-worldgen` 10/10、`test-structures` 5/5。
+- 剩余：远古城市/试炼密室需要先实现洞穴/深暗雕刻与 pool alias；林地府邸（非 jigsaw）与矿井/要塞
+  仍未接入；前哨站没有掠夺者（缺 afterPlace 与掠夺者 AI）。
 
 ### 评审修复（2026-11-28，jury 第 1 轮）
 

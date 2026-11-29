@@ -24,8 +24,8 @@ import {
   StructureTemplate, rotateState, type StructureAssets,
 } from '../src/vanilla/world/level/levelgen/structure/StructureTemplate.ts';
 import {
-  JigsawVillageGenerator, extractJigsawData,
-} from '../src/vanilla/world/level/levelgen/structure/JigsawVillageGenerator.ts';
+  JigsawStructuresGenerator, extractJigsawData,
+} from '../src/vanilla/world/level/levelgen/structure/JigsawStructuresGenerator.ts';
 import { RandomSpreadPlacement, StructureRandom } from '../src/vanilla/world/level/levelgen/structure/RandomSpreadPlacement.ts';
 import { read } from '../src/vanilla/nbt/NbtIo.ts';
 
@@ -72,7 +72,7 @@ for (let s = 0; s < mc.stateCount; s++) nameOf[s] = mc.blockOf(s).name;
 // ------------------------------------------------------------------ [1] parsing
 
 {
-  check('village template pack extracted', templates.size === 478, `templates=${templates.size}`);
+  check('structure template pack extracted', templates.size === 573, `templates=${templates.size}`);
   const house = templates.get('village/plains/houses/plains_small_house_1');
   check('small house parsed', !!house && house.size[0] === 7 && house.size[1] === 7 && house.size[2] === 7,
     house ? `size=${house.size} blocks=${house.blocks.length} jigsaws=${house.jigsaws.length}` : 'missing');
@@ -81,12 +81,20 @@ for (let s = 0; s < mc.stateCount; s++) nameOf[s] = mc.blockOf(s).name;
     house ? house.jigsaws.map((j) => `${j.name}->${j.target}`).join(' ') : '');
   let airBlocks = 0;
   for (const tpl of templates.values()) {
-    for (const b of tpl.blocks) if (nameOf[tpl.paletteStates[b.palette]] === 'air') airBlocks++;
+    for (const b of tpl.blocks) if (tpl.paletteAir[b.palette]) airBlocks++;
   }
-  check('air cells are not stored as blocks', airBlocks === 0, `air=${airBlocks}`);
+  check('air cells are kept for non-legacy carving', airBlocks > 0, `air=${airBlocks}`);
+  check('outpost / trail ruins templates extracted',
+    templates.has('pillager_outpost/base_plate') && templates.has('trail_ruins/tower/tower_1'),
+    `outpost=${templates.has('pillager_outpost/base_plate')} trail=${templates.has('trail_ruins/tower/tower_1')}`);
   check('village biome tags resolved',
     (index.biomeTags['#minecraft:has_structure/village_plains'] ?? []).length >= 1,
     JSON.stringify(index.biomeTags['#minecraft:has_structure/village_plains'] ?? []));
+  check('outpost / trail ruins biome tags resolved',
+    (index.biomeTags['#minecraft:has_structure/pillager_outpost'] ?? []).length > 0
+    && (index.biomeTags['#minecraft:has_structure/trail_ruins'] ?? []).length > 0,
+    `outpost=${(index.biomeTags['#minecraft:has_structure/pillager_outpost'] ?? []).length} `
+    + `trail=${(index.biomeTags['#minecraft:has_structure/trail_ruins'] ?? []).length}`);
 }
 
 // ------------------------------------------------------------------ [2] rotation / geometry
@@ -120,20 +128,20 @@ for (let s = 0; s < mc.stateCount; s++) nameOf[s] = mc.blockOf(s).name;
 
 const SEED = 0x2602c0den;
 const probe = new NoiseChunkGenerator(mc, data, SEED, 'overworld', false);
-const jigsaw = new JigsawVillageGenerator(
+const jigsaw = new JigsawStructuresGenerator(
   mc, extractJigsawData(data as unknown as Record<string, unknown>), assets, SEED, -64, 320,
   (x, z) => probe.computeExactSurfaceHeight(x, z) + 1,
   (x, y, z) => probe.biomeName(probe.getBiome(x, y, z)),
 );
 
 const placement = new RandomSpreadPlacement(34, 8, 10387312);
-let layout: ReturnType<JigsawVillageGenerator['layoutFor']> = null;
+let layout: ReturnType<JigsawStructuresGenerator['layoutFor']> = null;
 let origin: { x: number; z: number } | null = null;
 outer:
 for (let gx = -20; gx <= 20; gx++) {
   for (let gz = -20; gz <= 20; gz++) {
     const candidate = placement.potentialChunk(SEED, gx * 34, gz * 34, new StructureRandom());
-    const candidateLayout = jigsaw.layoutFor(candidate.x, candidate.z);
+    const candidateLayout = jigsaw.layoutFor('minecraft:villages', candidate.x, candidate.z);
     if (!candidateLayout) continue;
     const groups = candidateLayout.pieces.map((p) => p.element.parts[0]?.template.name ?? p.element.kind);
     if (groups.some((n) => n.includes('/town_centers/')) && groups.filter((n) => n.includes('/houses/')).length >= 4) {
@@ -160,7 +168,7 @@ const signature = (l: NonNullable<typeof layout>): string => JSON.stringify(l.pi
   name: p.element.parts[0]?.template.name ?? p.element.kind,
   position: p.position, rotation: p.rotation, box: p.box,
 })));
-const layout2 = jigsaw.layoutFor(origin.x, origin.z);
+const layout2 = jigsaw.layoutFor('minecraft:villages', origin.x, origin.z);
 check('assembly is deterministic', signature(layout2!) === signature(layout), '');
 
 // ------------------------------------------------------------------ [4]/[5] materialisation

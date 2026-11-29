@@ -36,7 +36,12 @@ export interface StructureJson {
   start_pool: string;
   start_jigsaw_name?: string;
   size: number;
-  start_height: { absolute?: number };
+  start_height?: {
+    absolute?: number;
+    type?: string;
+    min_inclusive?: { absolute?: number };
+    max_inclusive?: { absolute?: number };
+  };
   use_expansion_hack: boolean;
   project_start_to_heightmap?: string;
   max_distance_from_center: number | { horizontal: number; vertical: number };

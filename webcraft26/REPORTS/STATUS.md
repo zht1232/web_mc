@@ -625,8 +625,12 @@ node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/de
 - 实体 tick：新增 `EntityManager.simulationDistance = 128`——超出模拟距离的实体保留但不
   再 tick（原版同样只 tick 模拟距离内的实体；渲染器本来就只画 96 格）。报告新增自然生成
   统计（passes/spawned/chunkGen）。
-- 剩余：创造背包打开时 `icons` 27.5ms/帧、4176 次绘制，需要缓存/按页绘制；动物密度是否
-  来自区块生成动物等待下一次报告的「实体类型 top / chunkGen」确认。
+- 区块生成动物护栏：会话实体数 > 500 时，`spawnCreaturesInChunk` 受原版 CREATURE 上限约束
+  （`10 * chunks / 289`），避免长时间探索把 persistent 动物堆到数千；小世界/测试仍走原版密度。
+- 音量滑块：`sound.soundCategory.*` 选项变化时实时调用 `SoundEngine.setVolume`，并在
+  `sounds.load` 完成后把已保存的音量重新应用到各级 GainNode（此前滑块只是 UI）。
+- 剩余：创造背包打开时 `icons` 27.5ms/帧、4176 次绘制，需要缓存/按页绘制；字体（26.2 jar 的
+  unifont provider 为空，CJK 仍走系统字体，需要引入像素中文字体）；附魔光效（GUI 图标无 foil 层）。
 
 ### 评审修复（2026-11-28，jury 第 1 轮）
 

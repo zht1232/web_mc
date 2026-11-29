@@ -91,7 +91,7 @@ import {
   ParticleEngine, spawnBlockBreakParticles, spawnExplosion, spawnHearts, spawnPotionCloudParticles,
 } from './particle/ParticleEngine.js';
 import { AmbientParticles } from './particle/AmbientParticles.js';
-import { SoundEngine } from './audio/SoundEngine.js';
+import { SoundEngine, type SoundCategory } from './audio/SoundEngine.js';
 import { MobSounds } from './audio/MobSounds.js';
 import { PerfLog } from './PerfLog.js';
 import { runChatCommand, type CommandHost } from './ChatCommands.js';
@@ -835,6 +835,9 @@ export class Game {
             this.touch?.updateMetrics(this.guiScale);
           } else if (key === 'language') {
             void DEFAULT_I18N.setLanguage(String(value)).then(() => this.screens.refreshLanguage());
+          } else if (key.startsWith('sound.soundCategory.')) {
+            // SoundOptionsScreen sliders: apply the category gain live (vanilla SoundOptions).
+            this.sounds?.setVolume(key.slice('sound.soundCategory.'.length) as SoundCategory, Number(value));
           }
         },
         onRespawn: () => this.respawnPlayer(),
@@ -2252,6 +2255,18 @@ export class Game {
   /** AudioContext resume must happen inside a user gesture; call from every input handler. */
   private unlockAudio(): void {
     if (this.sounds && !this.sounds.isUnlocked) void this.sounds.resume();
+  }
+
+  /** Applies the saved SoundOptionsScreen volumes to the live category gains. */
+  private applySoundVolumes(): void {
+    const cats: SoundCategory[] = [
+      'master', 'music', 'record', 'weather', 'block', 'hostile', 'neutral', 'player', 'ambient', 'voice',
+    ];
+    const opts = this.options as unknown as Record<string, unknown>;
+    for (const cat of cats) {
+      const v = Number(opts[`sound.soundCategory.${cat}`]);
+      this.sounds.setVolume(cat, Number.isFinite(v) ? v : 1);
+    }
   }
 
   /** Opens a GUI screen and releases the mouse so the buttons can be clicked. */  private openScreen(screen: ScreenRef, ...args: unknown[]): void {
@@ -5101,7 +5116,10 @@ export class Game {
       void this.sounds.load('/mc/sounds/index.json')
         // autoUnlock() binds once, but the one-shot listeners can fire *before* load() has created
         // the AudioContext (in which case resume() is a no-op). Try again once it exists.
-        .then(() => (this.sounds.isUnlocked ? undefined : this.sounds.resume()))
+        .then(() => {
+          this.applySoundVolumes();
+          return this.sounds.isUnlocked ? undefined : this.sounds.resume();
+        })
         .catch((err) => console.warn('[sound] unavailable', err));
     }, 0);
   }

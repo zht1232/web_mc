@@ -541,6 +541,20 @@ export class EntityManager implements MobWorld {
    * SPAWN generation step). This is where the passive animals come from.
    */
   private spawnCreaturesInChunk(cx: number, cz: number): void {
+    // Browser-port guard (deliberate deviation): vanilla's chunk-generation pass ignores
+    // the category cap and passive animals never despawn, so exploring piles up thousands
+    // of persistent animals (3371 -> 7930 in the perf reports). Clamp the total to the
+    // vanilla Creature cap for the loaded chunk count.
+    let creatures = 0;
+    for (let i = 0; i < this.entities.length; i++) {
+      const e = this.entities[i];
+      if (!e.removed && e.getCategory() === MobCategory.CREATURE) creatures++;
+    }
+    const creatureCap = MobCategory.CREATURE.getMaxInstancesPerChunk()
+      * Math.max(1, this.activeChunks.size) / MOB_CAP_CHUNKS;
+    // Only clamp once the session already holds a crowd: small/fresh worlds keep the
+    // vanilla chunk-generation behaviour (and the headless spawn tests).
+    if (this.entities.length > 500 && creatures >= creatureCap) return;
     const biomeId = this.level.getBiome(cx * 16 + 8, this.level.seaLevel + 8, cz * 16 + 8);
     const biome = this.biomeById.get(biomeId);
     if (!biome) return;

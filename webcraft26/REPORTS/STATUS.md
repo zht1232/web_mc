@@ -79,6 +79,8 @@ npx tsx scripts/test-jigsaw-structures.mts    # 前哨站/小径遗迹：拼装/
 node scripts/test-jigsaw-structures.mjs       # 浏览器：前哨站 + 小径遗迹实机 9 项 + 截图
 npx tsx scripts/test-igloo.mts                # 雪屋：顶部/竖井/实验室/实体/确定性 8 项
 node scripts/test-igloo.mjs                   # 浏览器：雪屋实机 6 项 + 截图
+npx tsx scripts/test-swamp-hut.mts            # 女巫小屋：小屋/内饰/女巫+猫/确定性 7 项
+node scripts/test-swamp-hut.mjs               # 浏览器：女巫小屋实机 6 项 + 截图
 node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + worker 实机村庄 7 项
 ```
 
@@ -172,6 +174,7 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 | 村庄 | ✅ | 2026-11-29：原版 **jigsaw 管线**移植（structure set 随机分布 + 5 种村庄按权重抽取 + template pool/processor/BFS 拼装），城镇中心/街道/房屋/农田/广场全部来自 jar 内 478 个 NBT；模板缺失时回退程序化村庄。结构自带实体（村民/僵尸村民/猫/铁傀儡/牛羊猪）与 feature 装饰（橡树/云杉/金合欢、花丛、干草堆/西瓜/南瓜/冰/雪/仙人掌）已物化并随区块存档；WORLD_SURFACE_WG 改用精确密度扫描，修掉快速近似把整段街道埋进山体的问题 |
 | 掠夺者前哨站 / 小径遗迹 | ⚠️ | 2026-11-29：jigsaw 生成器推广到主世界全部已接入结构 set（村庄 + 前哨站 + 小径遗迹），资源包递归提取 573 模板（912 KB）。前哨站生成瞭望塔/平台/帐篷/笼子（笼内铁傀儡实体），小径遗迹生成泥砖/陶瓦/砂砾废墟；非 legacy 元素开始放置空气方块以挖空地形。缺口：前哨站不生成掠夺者（缺 `PillagerOutpostStructure.afterPlace` 与掠夺者 AI/弩），小径遗迹的 `bury` 地形埋藏与考古战利品未实现 |
 | 雪屋 | ⚠️ | 2026-11-29：`minecraft:igloo` + `IglooPieces` 移植——structure set 随机分布、随机旋转、50% 概率生成 4–11 段梯子竖井与地下实验室；每个 piece 按原版把入口列投影到 WORLD_SURFACE_WG；顶部模板（雪块/冰/红床）与地下室（石砖/苔石砖/梯子）均来自 jar 内 `igloo/top|middle|bottom`，实验室的村民+僵尸村民实体随区块存档。缺口：地下室箱子战利品未接（模板箱子为空） |
+| 女巫小屋 | ✅ | 2026-11-29：`minecraft:swamp_hut` + `SwampHutPiece` 过程式移植——structure set 随机分布（spacing 32 / salt 14357620）+ 沼泽群系校验；按原版 7x7x9 小木屋逐方块生成云杉木板/原木柱/栅栏/楼梯屋顶/花盆红蘑菇/工作台/炼药锅，N/E/S/W 朝向使用原版 `getWorldX/Z` 与 mirror/rotation；地板高度取 7x9 足迹的平均 WORLD_SURFACE（水下按海平面）；女巫 + 黑猫写入区块实体记录。 |
 | 下界/末地/要塞/矿洞 | ❌ | 只有主世界 |
 | 存档 | ✅ | IndexedDB 自定义分块存储；支持 `.mca` 区域导入/导出 |
 | 存档写入安全 | ✅ | 2026-11-28 修审阅 P1：批量写入成功后才清除脏标记/登记已保存（失败批次下次重试，写入期间新增的 section 保持脏）；未激活区块不再被空实体列表覆盖；玩家存档覆盖 0–42 槽（盔甲/副手/鞍）；流浪商人报价与使用次数写入区块记录；村民/驯服宠物改为世界级快照（卸载前快照、回载时重生、死亡时清除），离开区块再保存不再丢失 |
@@ -247,7 +250,7 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 8. ~~夜间怪物装备/掉落表与自然生成权重对齐~~ ✅ 已完成原版护甲分布/武器/副手与玩家击杀稀有掉落（僵尸铁锭·胡萝卜·马铃薯、溺尸铜锭、凋灵骷髅头）；自然生成权重本就来自 vanilla `worldgen.json` 的 biome spawners。
 
 **P2（长尾一致性）**
-9. ~~村庄结构换成原版模板/更接近的拼片~~ ✅ 2026-11-29 原版 jigsaw 管线（房屋/街道/广场/农田全 NBT）+ 结构实体 + feature 装饰；~~推广到前哨站/小径遗迹~~ ✅ 同一生成器 + 递归资源包 + 空气挖掘；~~雪屋~~ ✅ 模板栈 + 地下实验室；剩余：远古城市/试炼密室（需先有洞穴/深暗雕刻）、林地府邸、矿井/要塞/其他结构族。
+9. ~~村庄结构换成原版模板/更接近的拼片~~ ✅ 2026-11-29 原版 jigsaw 管线（房屋/街道/广场/农田全 NBT）+ 结构实体 + feature 装饰；~~推广到前哨站/小径遗迹~~ ✅ 同一生成器 + 递归资源包 + 空气挖掘；~~雪屋~~ ✅ 模板栈 + 地下实验室；~~女巫小屋~~ ✅ 过程式小木屋 + 女巫/猫；剩余：远古城市/试炼密室（需先有洞穴/深暗雕刻）、林地府邸、矿井/要塞/其他结构族。
 10. 粒子表全量对齐；音乐曲目表。
 11. 生物群系/地形边界与 26.2 逐种子对比。
 
@@ -748,6 +751,23 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
   截图 `shots/diag/igloo.png`）；回归 `test-structure-templates` 27/27（576 模板）、
   `test-jigsaw-structures` 10/10、`test-worldgen` 10/10（40.3 normalised ms/chunk）。
 - 剩余：地下室箱子战利品表未接（箱子为空）；陡坡上的雪屋与地图原型一样可能半埋进山体。
+
+### 女巫小屋（2026-11-29）
+
+- 新 `SwampHutStructureGenerator`（无模板 NBT，逐方块移植 `SwampHutPiece.postProcess`）：
+  - structure set 随机分布（spacing 32 / separation 8 / salt 14357620）+ 区块中心群系校验；
+  - 随机水平朝向（N/E/S/W）与 7x7x9 包围盒；林型地板高度 = 足迹内平均
+    `WORLD_SURFACE`（水下列按海平面 63）取整，对齐 `updateAverageGroundHeight`；
+  - 原版 `getWorldX/getWorldZ` 坐标映射 + `StructurePiece` 的 mirror（S/W 为 LEFT_RIGHT）
+    与 rotation（E/W 为 CW90）；`mirrorProps` 处理 facing / stairs shape / sign rotation；
+  - 木板墙体、原木角柱与向下支撑柱、栅栏、四边楼梯屋顶与 outer 角、花盆红蘑菇、工作台、
+    炼药锅、三处空气开口全部按原版坐标放置；
+  - 女巫 + 黑猫在局部 (2,2,5) 写入 `chunk.entities`（只归属所在区块，随存档激活）。
+- 验证：`test-swamp-hut` Node **7/7**（origin -753,-751：83 云杉木板、4 栅栏、25 楼梯、
+  1 花盆蘑菇/工作台/炼药锅、女巫 1 + 猫 1、0 jigsaw、确定性）；浏览器 **6/6**（实机方块 +
+  女巫/猫，截图 `shots/diag/swamp-hut.png`）；回归 `test-igloo` 8/8 + 浏览器 6/6、
+  `test-jigsaw-structures` 10/10、`test-structure-templates` 27/27、`test-worldgen` 10/10。
+- 剩余：小屋被沼泽密林遮挡时截图不易取景（结构本身完整）；无额外战利品表。
 
 ### 评审修复（2026-11-28，jury 第 1 轮）
 

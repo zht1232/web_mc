@@ -20,6 +20,7 @@
 import { MinecraftData } from '../../block/state/BlockState.js';
 import { readCompressed } from '../../../../nbt/NbtIo.js';
 import type { CompoundTag } from '../../../../nbt/CompoundTag.js';
+import type { ListTag } from '../../../../nbt/ListTag.js';
 
 export const DIRECTION_NAMES = ['north', 'east', 'south', 'west'] as const;
 export type HorizontalDirection = typeof DIRECTION_NAMES[number];
@@ -185,10 +186,12 @@ export class StructureTemplate {
   readonly size: [number, number, number];
   readonly blocks: StructureBlock[];
   readonly paletteStates: number[];
+  /** every palette (templates may ship one palette per wood/variant); [0] is the default */
+  readonly palettes: number[][];
   /** palette index -> the entry is air/cave_air/void_air (placed only by non-legacy elements) */
   readonly paletteAir: boolean[];
   readonly jigsaws: JigsawBlock[];
-  /** villagers/animals stored with the template (vanilla `entities`) */
+  /** villages/animals stored with the template (vanilla `entities`) */
   readonly entities: StructureEntityInfo[];
   /** per rotation: rotated local column (dx,dz) -> lowest block local y */
   private lowestColumns: Map<string, number>[] | null = null;
@@ -201,10 +204,12 @@ export class StructureTemplate {
     jigsaws: JigsawBlock[],
     entities: StructureEntityInfo[] = [],
     paletteAir: boolean[] = [],
+    palettes?: number[][],
   ) {
     this.size = size;
     this.blocks = blocks;
     this.paletteStates = paletteStates;
+    this.palettes = palettes && palettes.length ? palettes : [paletteStates];
     this.jigsaws = jigsaws;
     this.entities = entities;
     this.paletteAir = paletteAir;
@@ -216,32 +221,50 @@ export class StructureTemplate {
     const size: [number, number, number] = [
       sizeTag.getInt(0) ?? 0, sizeTag.getInt(1) ?? 0, sizeTag.getInt(2) ?? 0,
     ];
-    const paletteTag = tag.getList('palette');
     const blocksTag = tag.getList('blocks');
-    if (!paletteTag || !blocksTag) throw new Error(`${name}: missing palette/blocks`);
+    if (!blocksTag) throw new Error(`${name}: missing blocks`);
 
+    // Templates store either one `palette` or a list of `palettes` (shipwrecks use one palette
+    // per wood type). Block `state` indexes into the selected palette.
     const paletteStates: number[] = [];
     const paletteAir: boolean[] = [];
     const paletteInfo: { name: string; props: Record<string, string> }[] = [];
-    for (let i = 0; i < paletteTag.size(); i++) {
-      const entry = paletteTag.getCompound(i);
-      const props: Record<string, string> = {};
-      const propTag = entry?.getCompound('Properties');
-      if (propTag) for (const key of propTag.keySet()) props[key] = propTag.getString(key) ?? '';
-      const blockName = (entry?.getString('Name') ?? 'minecraft:air').replace(/^minecraft:/, '');
-      const air = blockName === 'air' || blockName === 'cave_air' || blockName === 'void_air';
-      let state = -1;
-      if (!air && blockName !== 'structure_void') {
-        try {
-          state = mc.stateOf(blockName, props);
-        } catch {
-          console.warn(`[structure] ${name}: unknown block "${blockName}"`);
+    const parsePalette = (list: ListTag | undefined, primary: boolean): number[] => {
+      const states: number[] = [];
+      if (!list) return states;
+      for (let i = 0; i < list.size(); i++) {
+        const entry = list.getCompound(i);
+        const props: Record<string, string> = {};
+        const propTag = entry?.getCompound('Properties');
+        if (propTag) for (const key of propTag.keySet()) props[key] = propTag.getString(key) ?? '';
+        const blockName = (entry?.getString('Name') ?? 'minecraft:air').replace(/^minecraft:/, '');
+        const air = blockName === 'air' || blockName === 'cave_air' || blockName === 'void_air';
+        let state = -1;
+        if (!air && blockName !== 'structure_void') {
+          try {
+            state = mc.stateOf(blockName, props);
+          } catch {
+            console.warn(`[structure] ${name}: unknown block "${blockName}"`);
+          }
+        }
+        states.push(state);
+        if (primary) {
+          paletteAir.push(air);
+          paletteInfo.push({ name: blockName, props });
         }
       }
-      paletteStates.push(state);
-      paletteAir.push(air);
-      paletteInfo.push({ name: blockName, props });
+      return states;
+    };
+    const palettes: number[][] = [];
+    const paletteList = tag.getList('palettes');
+    if (paletteList) {
+      for (let p = 0; p < paletteList.size(); p++) {
+        palettes.push(parsePalette(paletteList.get(p) as ListTag, p === 0));
+      }
     }
+    if (!palettes.length) palettes.push(parsePalette(tag.getList('palette'), true));
+    const primaryPalette = palettes[0] ?? [];
+    paletteStates.push(...primaryPalette);
 
     const blocks: StructureBlock[] = [];
     const jigsaws: JigsawBlock[] = [];
@@ -295,7 +318,7 @@ export class StructureTemplate {
         });
       }
     }
-    return new StructureTemplate(name, size, blocks, paletteStates, jigsaws, entities, paletteAir);
+    return new StructureTemplate(name, size, blocks, paletteStates, jigsaws, entities, paletteAir, palettes);
   }
 
   /** [x, z] footprint after a rotation (Vanilla StructureTemplate.getSize). */
@@ -368,6 +391,21 @@ function readDoubleTriple(list: { get(i: number): unknown } | undefined): [numbe
     tagNumber(list?.get(1) as { value?: unknown }),
     tagNumber(list?.get(2) as { value?: unknown }),
   ];
+}
+
+/** Vanilla StructureTemplate.transform with a rotation pivot and no mirror. */
+export function transformPivot(
+  x: number, y: number, z: number,
+  rotation: number,
+  pivot: readonly [number, number, number],
+): [number, number, number] {
+  const [px, , pz] = pivot;
+  switch (rotation & 3) {
+    case 1: return [px + pz - z, y, pz - px + x];
+    case 2: return [2 * px - x, y, 2 * pz - z];
+    case 3: return [px - pz + z, y, px + pz - x];
+    default: return [x, y, z];
+  }
 }
 
 /** public/mc/structures/index.json plus the loaded templates. */

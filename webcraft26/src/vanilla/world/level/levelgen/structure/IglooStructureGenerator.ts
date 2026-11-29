@@ -15,7 +15,7 @@
 import { MinecraftData } from '../../block/state/BlockState.js';
 import type { LevelChunk } from '../../chunk/LevelChunk.js';
 import type { ChunkBlockAccess } from '../ChunkBlockAccess.js';
-import { rotateState, type BoundingBox, type StructureAssets, type StructureTemplate, boxIntersects } from './StructureTemplate.js';
+import { rotateState, transformPivot, type BoundingBox, type StructureAssets, type StructureTemplate, boxIntersects } from './StructureTemplate.js';
 import { RandomSpreadPlacement, StructureRandom } from './RandomSpreadPlacement.js';
 import type { StructureJson, StructureSetJson, StructureWorldgenJson } from './jigsaw/JigsawPools.js';
 import { structureEntityRecord } from './JigsawStructuresGenerator.js';
@@ -49,21 +49,6 @@ export interface IglooLayout {
   originChunkX: number;
   originChunkZ: number;
   pieces: IglooPiece[];
-}
-
-/** Vanilla StructureTemplate.transform with a rotation pivot and no mirror. */
-function transformPivot(
-  x: number, y: number, z: number,
-  rotation: number,
-  pivot: [number, number, number],
-): [number, number, number] {
-  const [px, , pz] = pivot;
-  switch (rotation & 3) {
-    case 1: return [px + pz - z, y, pz - px + x];
-    case 2: return [2 * px - x, y, 2 * pz - z];
-    case 3: return [px - pz + z, y, px + pz - x];
-    default: return [x, y, z];
-  }
 }
 
 export class IglooStructureGenerator {

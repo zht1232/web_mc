@@ -32,8 +32,23 @@ const SUPPORTED_POOL_PREFIXES = [
 ];
 
 /** Non-jigsaw structures whose templates are placed directly by dedicated generators. */
+const SHIPWRECK_TEMPLATES = [
+  'shipwreck/with_mast',
+  'shipwreck/upsidedown_full', 'shipwreck/upsidedown_fronthalf', 'shipwreck/upsidedown_backhalf',
+  'shipwreck/sideways_full', 'shipwreck/sideways_fronthalf', 'shipwreck/sideways_backhalf',
+  'shipwreck/rightsideup_full', 'shipwreck/rightsideup_fronthalf', 'shipwreck/rightsideup_backhalf',
+  'shipwreck/with_mast_degraded',
+  'shipwreck/upsidedown_full_degraded', 'shipwreck/upsidedown_fronthalf_degraded',
+  'shipwreck/upsidedown_backhalf_degraded',
+  'shipwreck/sideways_full_degraded', 'shipwreck/sideways_fronthalf_degraded',
+  'shipwreck/sideways_backhalf_degraded',
+  'shipwreck/rightsideup_full_degraded', 'shipwreck/rightsideup_fronthalf_degraded',
+  'shipwreck/rightsideup_backhalf_degraded',
+];
 const LEGACY_TEMPLATES = {
   'minecraft:igloo': ['igloo/top', 'igloo/middle', 'igloo/bottom'],
+  'minecraft:shipwreck': SHIPWRECK_TEMPLATES,
+  'minecraft:shipwreck_beached': SHIPWRECK_TEMPLATES,
 };
 
 function readZipEntries(file) {

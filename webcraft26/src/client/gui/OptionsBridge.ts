@@ -62,3 +62,15 @@ export function setShadersEnabled(deps: ScreenDeps, value: boolean): void {
   if (renderer) renderer.shadersEnabled = value;
   deps.callbacks.onOptionChange?.('shadersEnabled', value);
 }
+
+/** Current 3D render scale (0.35..1), or 1 when the game hook is unavailable. */
+export function getRenderScale(): number {
+  const mc = globalMc().__mc as unknown as { renderScale?: number } | undefined;
+  return typeof mc?.renderScale === 'number' ? mc.renderScale : 1;
+}
+
+/** Manual render-scale override; dynamic resolution may still drop below it. */
+export function setRenderScale(value: number): void {
+  const mc = globalMc().__mc as unknown as { setRenderScale?: (v: number) => void } | undefined;
+  mc?.setRenderScale?.(value);
+}

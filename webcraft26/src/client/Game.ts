@@ -5259,14 +5259,14 @@ export class Game {
     // 主线程又会把画面永久调糊 —— 只在「世界基本稳定」的窗口里做决定。但如果平均值本身
     // 就远高于目标（例如显卡只有 4 fps），那已经不是偶发长任务，必须降分辨率。
     if (worst > target * 3 && avg < target * 3) { this.scaleQuiet = 0; return; }
-    // 主线程耗时远小于帧间隔时，剩下的时间在等 GPU / 合成器；这比固定阈值更能识别
-    // "CPU 每个 chunk 卡一下，但平均帧率仍被 GPU 拖死" 的情况。
-    const gpuBound = cpuMs < Math.max(target * 0.6, dt * 0.5);
-    if (avg > target * 1.12 && gpuBound && this.renderScale > 0.4) {
+    // 主线程耗时远小于帧间隔时，剩下的时间在等 GPU / 合成器；如果平均帧率已经灾难级
+    // （< 40% 目标帧率），即使主线程也有点忙，降分辨率仍然是唯一能救画面的杠杆。
+    const gpuBound = avg > target * 2.5 || cpuMs < Math.max(target * 0.6, dt * 0.5);
+    if (avg > target * 1.12 && gpuBound && this.renderScale > 0.35) {
       // 降档前先记住「上一档撑不住」，上限随每次失败下移，避免在两档之间来回抖
       this.scaleCeiling = Math.min(this.scaleCeiling, this.renderScale);
       const step = avg > target * 2 ? 0.7 : 0.85;
-      this.renderScale = Math.max(0.4, this.renderScale * step);
+      this.renderScale = Math.max(0.35, this.renderScale * step);
       this.scaleQuiet = 0;
       this.applyRenderScale();
       console.log(`[perf] render scale ${(this.renderScale * 100).toFixed(0)}% (frame ${avg.toFixed(1)} ms)`);
@@ -5288,7 +5288,9 @@ export class Game {
 
   /** Test hook (scripts/perf-audit.mjs): force the 3D render scale; 1 = native at MAX_RENDER_PIXELS. */
   setRenderScale(scale: number): void {
-    this.renderScale = Math.max(0.4, Math.min(this.maxRenderScale, scale));
+    this.renderScale = Math.max(0.35, Math.min(this.maxRenderScale, scale));
+    // The manual choice is the ceiling for dynamic resolution; it may still go lower.
+    this.scaleCeiling = this.renderScale;
     this.applyRenderScale();
   }
 
@@ -5824,7 +5826,7 @@ export class Game {
    * behaviour) dropped one frame's targets and produced the short black flash while playing.
    */
   private applyRenderScale(): void {
-    const scale = Math.max(0.4, Math.min(this.maxRenderScale, this.renderScale));
+    const scale = Math.max(0.35, Math.min(this.maxRenderScale, this.renderScale));
     const usePost = this.renderer?.shadersEnabled ?? false;
     const w = usePost ? Math.max(320, Math.floor(this.guiCanvas.width * scale)) : this.glCanvas.width;
     const h = usePost ? Math.max(180, Math.floor(this.guiCanvas.height * scale)) : this.glCanvas.height;

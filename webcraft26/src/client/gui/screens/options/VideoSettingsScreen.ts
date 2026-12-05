@@ -10,7 +10,6 @@ import {
   getOptionNumber, getOptionBoolean, setOption,
   getShaderQuality, setShaderQuality,
   getShadersEnabled, setShadersEnabled,
-  getRenderScale, setRenderScale,
   SHADER_QUALITY_LEVELS,
 } from '../../OptionsBridge.js';
 
@@ -86,13 +85,5 @@ export class VideoSettingsScreen extends OptionsSubScreen {
       getOptionBoolean(deps, 'dynamicResolution', true), (v) => setOption(deps, 'dynamicResolution', v));
     this.addToggle(col1, this.gridRowY(6), this.t('options.vegetationSway'),
       getOptionBoolean(deps, 'vegetationSway', false), (v) => setOption(deps, 'vegetationSway', v));
-
-    // Manual 3D resolution (35%..100%). The single biggest lever on a high-DPI screen:
-    // 2548x1351 at 100% is ~3.4 MP even before shader passes. Dynamic resolution can still
-    // drop below this value when frames are late.
-    const scale = getRenderScale();
-    this.addSlider(col0, this.gridRowY(7), w, this.t('options.renderScale'), (scale - 0.35) / 0.65,
-      (v) => `${Math.round((0.35 + Math.round(v * 13) * 0.05) * 100)}%`,
-      (v) => setRenderScale(0.35 + Math.round(v * 13) * 0.05));
   }
 }

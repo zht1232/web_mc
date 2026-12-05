@@ -47,7 +47,6 @@ export class I18n {
     'options.vsync': 'Use VSync',
     'options.taa': 'TAA',
     'options.dynamicResolution': '动态分辨率',
-    'options.renderScale': '渲染分辨率',
     'options.vegetationSway': '植被摆动',
     'options.viewBobbing': 'View Bobbing',
     'options.ao': 'Smooth Lighting',

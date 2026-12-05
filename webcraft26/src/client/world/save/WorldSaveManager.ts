@@ -87,7 +87,7 @@ function narrowDifficulty(d: string): 'peaceful' | 'easy' | 'normal' | 'hard' {
 
 export class WorldSaveManager implements WorldListProvider {
   private readonly codecOpts: ChunkCodecOptions;
-  private readonly dim: string;
+  private dim: string;
   private currentWorldId: string | null = null;
   private savedKeys = new Set<string>();
   private lastLevelPersist = 0;
@@ -113,6 +113,13 @@ export class WorldSaveManager implements WorldListProvider {
    * them per slice would keep the sharded flush from ever draining.
    */
   setBeforeSave(fn: () => void): void { this.beforeSave = fn; }
+
+  /** Dimension switch: same world, different key prefix and column height. */
+  setDimension(dim: string, minY: number, height: number): void {
+    this.dim = dim;
+    this.codecOpts.minY = minY;
+    this.codecOpts.height = height;
+  }
 
   /** Opens a manager. Pass a fake SaveDatabase in Node tests; omit for the real IndexedDB. */
   static async open(db?: SaveDatabase, opts?: WorldSaveManagerOptions): Promise<WorldSaveManager> {
@@ -205,7 +212,11 @@ export class WorldSaveManager implements WorldListProvider {
 
     const chunkKeys = await this.chunkKeysFor(id);
 
-    const pbytes = await this.db.players.get(`${id}:${this.dim}:player`);
+    // Player data is global (vanilla keeps it outside the dimension folders), so a player
+    // saved in the nether still loads after restarting in the overworld. Older saves wrote
+    // the data under the dimension-prefixed key; fall back to it.
+    const pbytes = await this.db.players.get(`${id}:player`)
+      ?? await this.db.players.get(`${id}:${this.dim}:player`);
     const player: NbtCompound | null = pbytes instanceof Uint8Array ? NbtIo.read(pbytes) : null;
 
     if (rec) { rec.lastPlayed = Date.now(); await this.db.worlds.put(id, rec); }
@@ -217,10 +228,10 @@ export class WorldSaveManager implements WorldListProvider {
    * Reads one saved chunk's serialized bytes on demand, so opening a long-played world
    * no longer pulls (and decodes) every chunk from IndexedDB on the loading screen.
    */
-  async readChunkBytes(cx: number, cz: number): Promise<Uint8Array | null> {
+  async readChunkBytes(cx: number, cz: number, dim: string = this.dim): Promise<Uint8Array | null> {
     const id = this.currentWorldId;
     if (!id) return null;
-    const key = this.chunkKey(id, cx, cz);
+    const key = `${id}:${dim}:${cx},${cz}`;
     if (!this.savedKeys.has(key)) return null;
     const value = await this.db.chunks.get(key);
     return value instanceof Uint8Array ? value : null;
@@ -353,7 +364,7 @@ export class WorldSaveManager implements WorldListProvider {
     const id = this.currentWorldId;
     if (!id) return;
     const root = PlayerData.toNbt(player as PlayerLike, extra as PlayerExtra);
-    await this.db.players.put(`${id}:${this.dim}:player`, NbtIo.write(root));
+    await this.db.players.put(`${id}:player`, NbtIo.write(root));
   }
 
   /** Persists tamed pets; wild mobs remain chunk-derived (no chunk entity records yet). */
@@ -450,7 +461,7 @@ export class WorldSaveManager implements WorldListProvider {
       chunks.add(ct);
     }
     root.put('Chunks', chunks);
-    const pbytes = await this.db.players.get(`${worldId}:${this.dim}:player`);
+    const pbytes = await this.db.players.get(`${worldId}:player`);
     root.putByteArray('Player', pbytes instanceof Uint8Array ? pbytes : new Uint8Array(0));
     return NbtIo.writeCompressed(root);
   }
@@ -498,7 +509,7 @@ export class WorldSaveManager implements WorldListProvider {
       if (data) await this.db.chunks.put(`${id}:${dim}:${cx},${cz}`, new Uint8Array(data));
     }
     const player = root.getByteArray('Player');
-    if (player && player.length) await this.db.players.put(`${id}:${this.dim}:player`, new Uint8Array(player));
+    if (player && player.length) await this.db.players.put(`${id}:player`, new Uint8Array(player));
     return rec.id;
   }
 

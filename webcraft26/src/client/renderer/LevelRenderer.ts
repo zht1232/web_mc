@@ -253,6 +253,28 @@ export class LevelRenderer {
     this.post.beginScene();
   }
 
+  /**
+   * Approximates the vanilla blockstate "particle" texture for break particles: the most-used
+   * texture layer among the state's first baked model's quads (a cube's sides outnumber its
+   * top/bottom, so a log resolves to its bark). -1 when the state has no baked geometry.
+   */
+  stateParticleLayer(state: number): number {
+    const offset = this.mc.modelOffset[state];
+    const count = this.mc.modelCount[state];
+    if (!count) return -1;
+    const model = this.models.getModel(this.mc.modelIds[offset]);
+    if (!model || model.quads.length === 0) return -1;
+    const tally = new Map<number, number>();
+    let best = -1;
+    let bestCount = 0;
+    for (const q of model.quads) {
+      const n = (tally.get(q.tex) ?? 0) + 1;
+      tally.set(q.tex, n);
+      if (n > bestCount) { bestCount = n; best = q.tex; }
+    }
+    return best;
+  }
+
   /** Resolves HDR -> tone mapped/FXAA image into the default framebuffer. */
   endScene(): void {
     this.post.endScene();
@@ -708,8 +730,7 @@ export class LevelRenderer {
   }
 
   /** Drops GPU buffers for sections outside the view. */
-  prune(camX: number, camZ: number, level?: ClientLevel): void {
-    const cx = Math.floor(camX) >> 4;
+  prune(camX: number, camZ: number, level?: ClientLevel): void {    const cx = Math.floor(camX) >> 4;
     const cz = Math.floor(camZ) >> 4;
     const limit = this.renderDistance + 3;
     const marked = new Set<number>();
@@ -727,6 +748,19 @@ export class LevelRenderer {
         this.shadowCacheValid = false;
       }
     }
+  }
+
+  /**
+   * Forgets every chunk mesh and merged region. Dimension switching reuses the same renderer
+   * for a different ClientLevel whose chunk keys overlap in x/z but contain completely
+   * different blocks, so the old meshes must not survive even for one frame.
+   */
+  clearAll(): void {
+    this.sections.clear();
+    this.regions.clear();
+    this.rebuildQueue.length = 0;
+    this.queuedSections.clear();
+    this.shadowCacheValid = false;
   }
 
   // ---------------------------------------------------------------- drawing

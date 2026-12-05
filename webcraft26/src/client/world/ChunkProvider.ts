@@ -21,8 +21,6 @@ import type { SavedChunkEntity } from '../../vanilla/world/level/storage/SavedCh
 import { LevelChunk, SECTION_VOLUME } from '../../vanilla/world/level/chunk/LevelChunk.js';
 import { chunkKey } from '../../vanilla/core/Geometry.js';
 
-/** height of the overworld column in sections (16 * 384 * 16 states per chunk) */
-const SECTION_COUNT = 24;
 /** never unpack more than this per drain(): one chunk is already ~1/3 of a 16 ms frame */
 const MAX_APPLY_PER_DRAIN = 1;
 /** how long init waits for a worker to fetch its data before declaring it dead */
@@ -133,7 +131,13 @@ export class ChunkProvider {
   appliedCount = 0;
   lastGenMs = 0;
 
-  constructor(private readonly mc: MinecraftData, readonly seed: bigint, workers?: number) {
+  constructor(
+    private readonly mc: MinecraftData,
+    readonly seed: bigint,
+    workers?: number,
+    /** Noise preset the workers generate: 'overworld' (384) or 'nether' (128). */
+    readonly dimension = 'overworld',
+  ) {
     const hc = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : 0;
     const wanted = workers ?? Math.min(hc || 4, 4);
     this.maxWorkers = Math.max(1, Math.min(wanted, 8));
@@ -209,7 +213,7 @@ export class ChunkProvider {
       };
 
       this.workers.push(worker);
-      worker.postMessage({ type: 'init', seed: this.seed.toString(), base });
+      worker.postMessage({ type: 'init', seed: this.seed.toString(), base, dimension: this.dimension });
     });
   }
 
@@ -362,8 +366,9 @@ export class ChunkProvider {
     const chunk = new LevelChunk(cx, cz, level.minY, level.height, this.mc);
     const states = item.states;
     const biomes = item.biomes;
+    const sectionCount = level.height / 16;
 
-    for (let s = 0; s < SECTION_COUNT; s++) {
+    for (let s = 0; s < sectionCount; s++) {
       const offset = s * SECTION_VOLUME;
 
       // all-air section: leave chunk.sections[i] undefined (vanilla drops empty sections too)

@@ -169,6 +169,19 @@ function buildBiomes(order) {
   return sortedByKey(biomes);
 }
 
+/**
+ * MultiNoiseBiomeSourceParameterList.Preset.NETHER (26.2 hard-codes this in code, not in the
+ * data pack). Each entry is Climate.parameters(temperature, humidity, continentalness,
+ * erosion, depth, weirdness, offset) for one biome, in vanilla's preset order.
+ */
+const NETHER_PARAMETER_POINTS = [
+  ['nether_wastes', 0, 0, 0, 0, 0, 0, 0],
+  ['soul_sand_valley', 0, -0.5, 0, 0, 0, 0, 0],
+  ['crimson_forest', 0.4, 0, 0, 0, 0, 0, 0],
+  ['warped_forest', 0, 0.5, 0, 0, 0, 0, 0.375],
+  ['basalt_deltas', -0.5, 0, 0, 0, 0, 0, 0.175],
+];
+
 function buildWorldgen() {
   const { points, order } = buildBiomeOrder();
 
@@ -176,6 +189,23 @@ function buildWorldgen() {
     path.join(DATA, 'worldgen', 'multi_noise_biome_source_parameter_list', 'overworld.json'),
   );
   const pointsById = new Map(order.map((id, index) => [id, index]));
+  const overworldPoints = points.map((p) => toRow(p, pointsById.get(p.biome)));
+
+  const netherPoints = NETHER_PARAMETER_POINTS.map(([name, temperature, humidity, continentalness, erosion, depth, weirdness, offset]) => {
+    const biomeIndex = pointsById.get(`minecraft:${name}`);
+    if (biomeIndex === undefined) throw new Error(`nether biome minecraft:${name} has no id`);
+    // Same column layout as toRow: a Climate point is min == max on every axis.
+    return [
+      biomeIndex,
+      temperature, temperature,
+      humidity, humidity,
+      continentalness, continentalness,
+      erosion, erosion,
+      depth, depth,
+      weirdness, weirdness,
+      offset,
+    ];
+  });
 
   return {
     noiseSettings: loadNoiseSettings(),
@@ -188,7 +218,12 @@ function buildWorldgen() {
       source: 'net/minecraft/world/level/biome/OverworldBiomeBuilder.java',
       note: '26.2 ships only preset="minecraft:overworld"; these rows are that preset, transcribed',
       rowLayout: ROW_LAYOUT,
-      points: points.map((p) => toRow(p, pointsById.get(p.biome))),
+      points: overworldPoints,
+    },
+    // both multi-noise presets by name; the nether one is MultiNoiseBiomeSourceParameterList.NETHER
+    biomeParametersByPreset: {
+      overworld: { rowLayout: ROW_LAYOUT, points: overworldPoints },
+      nether: { rowLayout: ROW_LAYOUT, points: netherPoints },
     },
     biomeOrder: order,
     biomes: buildBiomes(order),
@@ -444,6 +479,17 @@ function asksSilkTouch(conditions = []) {
   });
 }
 
+/** match_tool(shears/...) items predicate: "minecraft:shears" or a list, else null. */
+function asksToolItems(conditions = []) {
+  for (const condition of conditions) {
+    if (condition.condition !== 'minecraft:match_tool') continue;
+    const items = condition.predicate?.items;
+    if (typeof items === 'string') return [items];
+    if (Array.isArray(items) && items.length > 0) return items.map((v) => String(v));
+  }
+  return null;
+}
+
 function isFortuneBonus(functionJson) {
   return functionJson.enchantment === 'minecraft:fortune';
 }
@@ -486,8 +532,12 @@ function flattenLootTable(json, itemTags) {
 
   const drops = [];
   let fallback = null;
+  // Vanilla `alternatives`: only the first child whose conditions pass drops. Tag each
+  // group's members with an id so the runtime consumes the group on first passing branch —
+  // shears on grass must NOT also roll wheat_seeds.
+  let altCounter = 0;
 
-  const walk = (entry, silkTouch) => {
+  const walk = (entry, silkTouch, alt) => {
     if (!entry || fallback) return;
 
     if (hasStatefulCondition(entry.conditions)) {
@@ -495,15 +545,18 @@ function flattenLootTable(json, itemTags) {
       return;
     }
     const entrySilk = silkTouch || asksSilkTouch(entry.conditions);
+    const entryTool = asksToolItems(entry.conditions);
 
     switch (entry.type) {
-      case 'minecraft:alternatives':
-        for (const child of entry.children ?? []) walk(child, entrySilk);
+      case 'minecraft:alternatives': {
+        const gid = altCounter++;
+        for (const child of entry.children ?? []) walk(child, entrySilk, alt ?? gid);
         return;
+      }
 
       case 'minecraft:group':
       case 'minecraft:sequence':
-        for (const child of entry.entries ?? []) walk(child, entrySilk);
+        for (const child of entry.entries ?? []) walk(child, entrySilk, alt);
         return;
 
       case 'minecraft:tag': {
@@ -575,16 +628,22 @@ function flattenLootTable(json, itemTags) {
       requiresTool: false,
       silkTouch: entrySilk,
       affectedByFortune,
+      ...(entryTool ? { tool: entryTool } : {}),
+      ...(alt !== undefined ? { alt } : {}),
     });
   };
 
-  for (const entry of pools[0].entries ?? []) walk(entry, poolSilk);
+  for (const entry of pools[0].entries ?? []) walk(entry, poolSilk, undefined);
   if (fallback) return { drops: [], fallback };
 
   // Vanilla emits the "normal" alternative first in the JSON; put silk-touch
-  // variants last so drops[0] is the ordinary drop.
-  drops.sort((a, b) => Number(a.silkTouch) - Number(b.silkTouch));
-  return { drops, fallback: null };
+  // variants last so drops[0] is the ordinary drop. Grouped drops keep their
+  // JSON order: the runtime picks the first branch whose gates pass, so the
+  // order inside an alternatives group is semantic.
+  const free = drops.filter((d) => d.alt === undefined)
+    .sort((a, b) => Number(a.silkTouch) - Number(b.silkTouch));
+  const grouped = drops.filter((d) => d.alt !== undefined);
+  return { drops: [...free, ...grouped], fallback: null };
 }
 
 /** Blocks in `#minecraft:needs_*_tool` require the right tool to drop anything. */

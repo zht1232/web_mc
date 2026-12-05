@@ -198,8 +198,9 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 | 沙漠神殿 | ⚠️ | 2026-11-29：`minecraft:desert_pyramid` + `DesertPyramidPiece` 过程式移植——21×21 砂岩金字塔、四角橙色陶瓦/切制砂岩装饰、隐藏宝藏室的 3×3 TNT 陷阱与 4 个箱子、楼梯与地下密室（沙堆 + 塌陷屋顶 + 可疑沙）；按足迹最低地表锚定，N/E/S/W 朝向使用原版 mirror/rotation。2026-12-05：4 个宝藏室箱子接 `chests/desert_pyramid`，首次打开生成。剩余缺口：考古战利品未接；极端沙丘地形可能半埋（原版同样按最低地表锚定） |
 | 丛林神庙 | ⚠️ | 2026-11-29：`minecraft:jungle_pyramid` + `JungleTemplePiece` 过程式移植——12×15 圆石/苔石（40%/60% 选择器）神庙、楼梯、拌线钩+拌线+发射器陷阱、隐藏活塞/拉杆/中继器密室与 2 个箱子；平均地表锚定 + 原版朝向。2026-12-05：2 个箱子接 `chests/jungle_temple`，首次打开生成。剩余缺口：发射器战利品未接且发射器不会实际发射箭（无发射器行为） |
 | 海底废墟 | ⚠️ | 2026-11-29：`minecraft:ocean_ruins` + `OceanRuinPieces` 移植——structure set 随机分布（spacing 20 / separation 8 / salt 14357621）+ 冷/暖群系 1:1 加权 + `has_structure/ocean_ruin_cold|warm` 标签校验；48 种 `underwater_ruin/*` 模板（warm/brick/cracked/mossy 与 big_*），30% 概率升级为大废墟并按 0.9 概率生成 4–8 个簇，簇 piece 不交叠 parent bbox；高度取 OCEAN_FLOOR（旋转足迹最低地板 +1）；`BlockRotProcessor` 按 piece 位置种子逐方块腐蚀（integrity），跳过空气与 `structure_block` 标记。2026-12-05：`chest` data marker 按大/小废墟接 `chests/underwater_ruin_big|small`，首次打开生成。剩余缺口：不生成溺尸标记 |
-| 下界/末地/要塞/矿洞 | ❌ | 只有主世界；矿井仍无生成器（洞穴/峡谷雕刻已完成） |
-| 存档 | ✅ | IndexedDB 自定义分块存储；支持 `.mca` 区域导入/导出 |
+| 下界维度 | ✅ | 2026-12-05：黑曜石门框 + 打火石点燃 `nether_portal`（axis 状态）、生存 80 tick/创造即时、8:1 坐标缩放、目标传送门就近搜索与新建；独立下界 ClientLevel（0..128）/ChunkProvider/EntityManager、8:1 往返；下界 worldgen 使用原版 noise_settings：netherrack/岩浆海/基岩顶底/5 个群系的 multi-noise 点位/nether 表面规则/`nether_cave` carver。存档按维度隔离 chunk key，玩家 NBT 全局并记录 dimension，重载直接回到下界。验收 `test-nether-worldgen.mts` 16、`test-nether-portal.mts` 16、`test-nether-portal-browser.mjs` 18。缺口：下界要塞/堡垒结构、部分下界 feature 与生物生成细节 |
+| 末地/要塞/矿洞 | ❌ | 末地无要塞/末影之门/末地岛/紫颂；矿井仍无生成器（洞穴/峡谷雕刻已完成） |
+| 存档 | ✅ | IndexedDB 自定义分块存储；支持 `.mca` 区域导入/导出；2026-12-05 起 chunk key 含维度段（overworld/nether 互不覆盖），玩家 NBT 为全局记录并保存 `dimension` |
 | 存档写入安全 | ✅ | 2026-11-28 修审阅 P1：批量写入成功后才清除脏标记/登记已保存（失败批次下次重试，写入期间新增的 section 保持脏）；未激活区块不再被空实体列表覆盖；玩家存档覆盖 0–42 槽（盔甲/副手/鞍）；流浪商人报价与使用次数写入区块记录；村民/驯服宠物改为世界级快照（卸载前快照、回载时重生、死亡时清除），离开区块再保存不再丢失 |
 | 有限/无限世界 | ✅ | 区块流式加载；不是 Anvil 全尺寸世界 |
 
@@ -1243,7 +1244,7 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 
 - 数据：`build-worldgen-data.mjs` 新增 `configuredCarvers`
   （`worldgen/configured_carver`），本版包含 cave、cave_extra_underground、
-  canyon、nether_cave；前三个已接入主世界，nether_cave 等维度移植后再用。
+  canyon、nether_cave；前三个接入主世界，nether_cave 由下界维度使用。
 - 运行时：新增 `levelgen/carver/Carvers.ts`——`WorldCarver.carveEllipsoid/
   carveBlock/canReach`、`CaveWorldCarver`（blob 房间 + 最多 4 层分支隧道）、
   `CanyonWorldCarver`（ravine、宽度因子、垂直半径曲线），逐项对照 26.2 Java。
@@ -1257,6 +1258,26 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
   同种子逐方块复现且计数一致、异种子必不同）；回归 `test-features`（全 PASS）、
   雪屋 8/8、沉船 7/7、沙漠神殿 9/9、丛林神庙 8/8、海底废墟 4/4、
   女巫小屋 7/7、`test-structure-loot` 11/11、`test-boot-time` 3/3；`tsc` 0。
+
+### 下界维度（2026-12-05）
+
+- 传送门：新增 `world/level/portal/PortalShape.ts`（原版 `PortalShape` 门框检测 +
+  `PortalForcer.createPortal` 简化版）。打火石点燃火方块后检查黑曜石门框并填充
+  `nether_portal`（axis x/z）；生存站在门内 80 tick、创造下一 tick 触发，进入后
+  300 tick 冷却，坐标 8:1 缩放。
+- 维度切换：`Game` 为每个维度保留独立 `ClientLevel`/`ChunkProvider`/`EntityManager`；
+  下界列高 0..128（`noise_settings/nether`）、独立存档 chunk key、玩家 NBT 全局并
+  记录 `dimension`，重载可直接回到下界。启动时不会用种子地形覆盖已保存的主世界出生区。
+- worldgen：`build-worldgen-data.mjs` 输出 `biomeParametersByPreset`（nether 5 点）；
+  `NoiseChunkGenerator` 按 preset 选择点位并禁用主世界结构；`NetherCaveWorldCarver`
+  （caveBound 10、厚度 ×2、yScale 5、y≤minY+31 放岩浆、`nether_carver_replaceables`）。
+- 验证：`test-nether-worldgen.mts` **16/16**（0..128、基岩顶底、netherrack/岩浆、
+  5 群系、nether_cave 雕刻、表面规则、同种子一致）；
+  `test-nether-portal.mts` **16/16**（门框/填充/新建/搜索/存档维度 key）；
+  `test-nether-portal-browser.mjs` **18/18**（点燃、生存 80 tick、进入下界、地形/群系/
+  基岩/返程门、保存→重载→仍在下界→返回主世界且原门仍在）；回归
+  `test-carvers` 11/11、`test-features`、`test-save` 49/49、`test-ladder-pearl` 12/12、
+  `tsc` 0。
 
 
 

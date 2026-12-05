@@ -22,8 +22,12 @@ import {
 import { ItemIconAtlas } from './gui/ItemIconAtlas.js';
 import { AABB, Vec3, chunkKey } from '../vanilla/core/Geometry.js';
 import { placeBlock, survivesAt, type PlacementContext } from './interaction/Placement.js';
-import { NoiseChunkGenerator, loadWorldgenData } from '../vanilla/world/level/levelgen/NoiseChunkGenerator.js';
-import { loadStructureAssets } from '../vanilla/world/level/levelgen/structure/StructureTemplate.js';
+import { NoiseChunkGenerator, loadWorldgenData, type WorldgenData } from '../vanilla/world/level/levelgen/NoiseChunkGenerator.js';
+import { loadStructureAssets, type StructureAssets } from '../vanilla/world/level/levelgen/structure/StructureTemplate.js';
+import {
+  findClosestPortal, findEmptyPortalShape, createPortalBlocks, createPortal,
+  type PortalAxis, type PortalLevel,
+} from '../vanilla/world/level/portal/PortalShape.js';
 import { ChunkProvider } from './world/ChunkProvider.js';
 import {
   findSpawnSpot as selectSpawnSpot, refineSpawnColumn, isTreeBlock,
@@ -220,6 +224,26 @@ function weaponAttackDelayTicks(name: string): number {
   return speed > 0 ? 20 / speed : 5;
 }
 
+type DimensionId = 'overworld' | 'nether';
+
+/**
+ * Everything that belongs to one dimension. The vanilla client keeps one ClientLevel per
+ * dimension alive while the connection is open; switching simply makes another state active.
+ * Keeping the overworld runtime around means walking back through a portal does not regenerate
+ * terrain or lose mobs that were out of view.
+ */
+interface DimensionRuntime {
+  id: DimensionId;
+  level: ClientLevel;
+  generator: NoiseChunkGenerator;
+  provider: ChunkProvider;
+  entityManager: EntityManager;
+  savedChunkBytes: Map<number, Uint8Array>;
+  savedChunkCoords: Set<number>;
+  pendingSavedChunks: Set<number>;
+  chunkCodec: ChunkCodecOptions;
+}
+
 export class Game {
   readonly glCanvas: HTMLCanvasElement;
   readonly guiCanvas: HTMLCanvasElement;
@@ -235,6 +259,14 @@ export class Game {
   player!: Player;
   generator!: NoiseChunkGenerator;
   chunkProvider!: ChunkProvider;
+  /** Active dimension and the per-dimension runtimes created so far. */
+  private dimension: DimensionId = 'overworld';
+  private readonly dimensions = new Map<DimensionId, DimensionRuntime>();
+  private worldgenData!: WorldgenData;
+  private structureAssets: StructureAssets | null = null;
+  /** Ticks the player has stood inside a nether_portal block (PortalProcessor). */
+  private portalTicks = 0;
+  private portalCooldown = 0;
 
   font!: FontRenderer;
   guiTextures!: GuiTextures;
@@ -428,11 +460,13 @@ export class Game {
   /** Chunk-set signature last handed to the entity manager (see syncEntityChunks). */
   private entityChunkKey = '';
   /** Serialized saved chunks (chunkKey -> NBT bytes) used to restore unloaded chunks. */
-  private readonly savedChunkBytes = new Map<number, Uint8Array>();
+  private savedChunkBytes = new Map<number, Uint8Array>();
   /** Every chunk the save holds (coords), including ones not read into memory yet. */
-  private readonly savedChunkCoords = new Set<number>();
+  private savedChunkCoords = new Set<number>();
   /** Chunk keys with an IndexedDB read in flight (no duplicate fetches / generation). */
-  private readonly pendingSavedChunks = new Set<number>();
+  private pendingSavedChunks = new Set<number>();
+  /** Every key the open world holds, dimension included; used to seed per-dimension sets. */
+  private loadedChunkKeys = new Set<string>();
   /**
    * World-level snapshots for entities deliberately excluded from chunk records
    * (villagers, tamed pets). Live entries are keyed by entity id; after a chunk
@@ -531,6 +565,8 @@ export class Game {
     this.hud = new Hud(this.font, this.guiTextures);
 
     this.onStatus?.('Preparing world generator', 0.45);
+    this.worldgenData = worldgen;
+    this.structureAssets = structureAssets;
     this.generator = new NoiseChunkGenerator(this.mc, worldgen, this.seedBig, 'overworld', true, structureAssets);
 
     const biomes = Object.values((worldgen as unknown as { biomes: Record<string, { id: number; name: string; temperature: number; downfall: number; effects?: Record<string, number> }> }).biomes);
@@ -1520,6 +1556,20 @@ export class Game {
       minY: this.level.minY,
       height: this.level.height,
     };
+    // Register the overworld runtime before restoreWorld() can switch dimensions: the
+    // fields still point at the overworld level here, while after a nether restore they
+    // would capture the nether level into the overworld slot.
+    this.dimensions.set('overworld', {
+      id: 'overworld',
+      level: this.level,
+      generator: this.generator,
+      provider: this.chunkProvider,
+      entityManager: this.entityManager,
+      savedChunkBytes: this.savedChunkBytes,
+      savedChunkCoords: this.savedChunkCoords,
+      pendingSavedChunks: this.pendingSavedChunks,
+      chunkCodec: this.chunkCodec,
+    });
 
     try {
       this.saveManager = await WorldSaveManager.open(undefined, {
@@ -1579,19 +1629,292 @@ export class Game {
     }
   }
 
-  /** Replaces generated chunks with the saved ones and restores player/level state. */
+  // ------------------------------------------------------------- dimensions
+
+  private portalLevel(): PortalLevel {
+    return this.level as unknown as PortalLevel;
+  }
+
+  /** Keys of the open world that belong to `dim`, mapped back to bare chunk coords. */
+  private collectSavedCoords(dim: DimensionId): Set<number> {
+    const out = new Set<number>();
+    const re = new RegExp(`:${dim}:(-?\\d+),(-?\\d+)$`);
+    for (const key of this.loadedChunkKeys) {
+      const m = re.exec(key);
+      if (m) out.add(chunkKey(Number(m[1]), Number(m[2])));
+    }
+    return out;
+  }
+
+  /**
+   * Creates the runtime for a dimension on first use. The entity manager copies the handler
+   * fields from the overworld one (they are plain callbacks), so mobs in the new dimension
+   * get the same loot/damage/explosion wiring without duplicating the constructor block.
+   */
+  private ensureRuntime(id: DimensionId): DimensionRuntime {
+    const existing = this.dimensions.get(id);
+    if (existing) return existing;
+
+    const generator = new NoiseChunkGenerator(
+      this.mc, this.worldgenData, this.seedBig, id, true,
+      id === 'overworld' ? this.structureAssets : null,
+    );
+    const level = new ClientLevel(this.mc, generator, this.seedBig, {
+      minY: generator.minY,
+      height: generator.height,
+      seaLevel: generator.seaLevel,
+    });
+    const provider = new ChunkProvider(this.mc, this.seedBig, this.options.workers, id);
+    void provider.init('/mc');
+    // The nether dimension type has no weather; keep rain/thunder off in that level.
+    if (id === 'nether') level.setRainOverride(0);
+
+    const source = this.entityManager;
+    const entityManager = new EntityManager(level, this.player, this.seedBig, {
+      despawnDistance: 128,
+      registry: this.survival.registry,
+    });
+    entityManager.explosionHandler = source.explosionHandler;
+    entityManager.playerGameModeProvider = source.playerGameModeProvider;
+    entityManager.playerHeldItemsProvider = source.playerHeldItemsProvider;
+    entityManager.mobDeathHandler = source.mobDeathHandler;
+    entityManager.persistentCullHandler = source.persistentCullHandler;
+    entityManager.animalLoveHandler = source.animalLoveHandler;
+    entityManager.animalBredHandler = source.animalBredHandler;
+    entityManager.chickenEggHandler = source.chickenEggHandler;
+    entityManager.villagerFarmHandler = source.villagerFarmHandler;
+    entityManager.potionSplashHandler = source.potionSplashHandler;
+    entityManager.minecartDetectorHandler = source.minecartDetectorHandler;
+    entityManager.simulationDistance = source.simulationDistance;
+    const oldTarget = source.getPlayerTarget();
+    const newTarget = entityManager.getPlayerTarget();
+    if (oldTarget && newTarget) newTarget.onHurt = oldTarget.onHurt;
+    void entityManager.loadSpawnConfig('/mc');
+
+    const runtime: DimensionRuntime = {
+      id,
+      level,
+      generator,
+      provider,
+      entityManager,
+      savedChunkBytes: new Map(),
+      savedChunkCoords: this.collectSavedCoords(id),
+      pendingSavedChunks: new Set(),
+      chunkCodec: {
+        blockCodec: this.chunkCodec.blockCodec,
+        biomeCodec: this.chunkCodec.biomeCodec,
+        minY: level.minY,
+        height: level.height,
+      },
+    };
+    this.dimensions.set(id, runtime);
+    return runtime;
+  }
+
+  /** Makes `rt` the live dimension: swaps every accessor and drops the old chunk meshes. */
+  private activateRuntime(rt: DimensionRuntime): void {
+    this.dimension = rt.id;
+    this.level = rt.level;
+    this.generator = rt.generator;
+    this.chunkProvider = rt.provider;
+    this.entityManager = rt.entityManager;
+    this.savedChunkBytes = rt.savedChunkBytes;
+    this.savedChunkCoords = rt.savedChunkCoords;
+    this.pendingSavedChunks = rt.pendingSavedChunks;
+    this.chunkCodec = rt.chunkCodec;
+    this.levelLike = this.level as unknown as LevelLike;
+    this.entityChunkKey = '';
+    this.redstone.setLevel(this.level);
+    this.saveManager?.setDimension(rt.id, rt.level.minY, rt.level.height);
+    this.renderer.clearAll();
+    // clearAll() dropped every mesh, including chunks that were already meshed before this
+    // dimension was parked; they must be remeshed or they would stay invisible forever.
+    for (const chunk of rt.level.chunks.values()) chunk.dirty = true;
+    this.sky = computeSkyState(this.level.time);
+  }
+
+  /**
+   * Replaces chunks around the destination with their saved copies when the world holds them,
+   * before falling back to seed generation. Mirrors ensureChunksAround but for another
+   * dimension, whose save reads have to be addressed explicitly.
+   */
+  private async loadDestinationChunks(
+    rt: DimensionRuntime, cx: number, cz: number, replaceGenerated = false,
+  ): Promise<void> {
+    for (let dz = -2; dz <= 2; dz++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const x = cx + dx;
+        const z = cz + dz;
+        const loaded = rt.level.hasChunk(x, z);
+        if (loaded && !replaceGenerated) continue;
+        const key = chunkKey(x, z);
+        let bytes = rt.savedChunkBytes.get(key);
+        if (!bytes && rt.savedChunkCoords.has(key) && this.saveManager) {
+          bytes = await this.saveManager.readChunkBytes(x, z, rt.id) ?? undefined;
+          if (bytes) rt.savedChunkBytes.set(key, bytes);
+          else rt.savedChunkCoords.delete(key);
+        }
+        if (bytes) {
+          try {
+            const chunk = ChunkSerializer.fromBytes(bytes, this.mc, rt.chunkCodec);
+            // Boot generated the spawn area from the seed before the save was opened; the
+            // saved copy must win over that pristine terrain.
+            if (loaded) rt.level.removeChunk(x, z);
+            rt.level.addChunksBulk([chunk]);
+            this.restoreJukeboxRecords(chunk);
+            this.restoreHopperStates(chunk);
+            rt.entityManager.markChunkKnown(chunk.x, chunk.z);
+            continue;
+          } catch (err) {
+            console.warn('[save] unreadable saved chunk:', err);
+          }
+        }
+        if (!loaded) rt.level.ensureChunk(x, z);
+      }
+    }
+  }
+
+  /**
+   * Entity#changeDimension: park the current dimension (entities stay alive with their own
+   * manager), activate the target, wait for its chunks and place the player.
+   */
+  private async switchDimension(id: DimensionId, pos: { x: number; y: number; z: number }): Promise<void> {
+    if (id === this.dimension) {
+      this.player.pos = new Vec3(pos.x, pos.y, pos.z);
+      this.player.prevPos = new Vec3(pos.x, pos.y, pos.z);
+      this.player.vel = new Vec3(0, 0, 0);
+      return;
+    }
+    // Persist what the player touched before the level is parked.
+    this.captureChunkEntities();
+    if (this.saveManager) {
+      await this.saveManager.flushDirty(this.level, this.player, 60).catch(() => 0);
+    }
+    const rt = this.ensureRuntime(id);
+    await this.loadDestinationChunks(rt, Math.floor(pos.x) >> 4, Math.floor(pos.z) >> 4);
+    this.activateRuntime(rt);
+
+    const p = this.player;
+    p.pos = new Vec3(pos.x, pos.y, pos.z);
+    p.prevPos = new Vec3(pos.x, pos.y, pos.z);
+    p.vel = new Vec3(0, 0, 0);
+    p.fallDistance = 0;
+    p.onGround = false;
+    this.portalTicks = 0;
+    this.portalCooldown = 300; // Entity.getDimensionChangingDelay
+    this.lastStatX = p.pos.x;
+    this.lastStatZ = p.pos.z;
+    this.hudValid = false;
+  }
+
+  /** The nether_portal block whose box the player currently overlaps, if any. */
+  private insidePortalBlock(): { x: number; y: number; z: number; axis: PortalAxis } | null {
+    const box = this.player.boundingBox();
+    const eps = 1e-7;
+    const minX = Math.floor(box.minX + eps);
+    const maxX = Math.floor(box.maxX - eps);
+    const minY = Math.floor(box.minY + eps);
+    const maxY = Math.floor(box.maxY - eps);
+    const minZ = Math.floor(box.minZ + eps);
+    const maxZ = Math.floor(box.maxZ - eps);
+    for (let y = minY; y <= maxY; y++) {
+      for (let z = minZ; z <= maxZ; z++) {
+        for (let x = minX; x <= maxX; x++) {
+          const state = this.level.getBlockState(x, y, z);
+          if (state === 0 || this.mc.blockOf(state).name !== 'nether_portal') continue;
+          const axis = (this.mc.getProp(state, 'axis') ?? 'x') as PortalAxis;
+          return { x, y, z, axis };
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * PortalProcessor.tick: 80 ticks standing inside a portal for survival players (0 = the
+   * next tick in creative), then a 300-tick cooldown after arriving.
+   */
+  private tickNetherPortal(): void {
+    if (this.portalCooldown > 0) this.portalCooldown--;
+    const inside = this.insidePortalBlock();
+    if (!inside) {
+      this.portalTicks = Math.max(0, this.portalTicks - 4); // PortalProcessor.decayTick
+      return;
+    }
+    this.portalTicks++;
+    const wait = this.options.gamemode === 'creative' ? 0 : 80;
+    if (this.portalTicks > wait && this.portalCooldown === 0) {
+      // Guard against starting another transition on every tick while the destination
+      // chunks are being generated/read; switchDimension re-arms the real 300-tick cooldown.
+      this.portalCooldown = 100;
+      this.portalTicks = 0;
+      void this.teleportThroughPortal(inside.axis).catch((err) => {
+        console.warn('[portal] transition failed', err);
+        this.portalCooldown = 0;
+      });
+    }
+  }
+
+  /** NetherPortalBlock.getPortalDestination + PortalForcer, scaled 8:1 between dimensions. */
+  private async teleportThroughPortal(axis: PortalAxis): Promise<void> {
+    const targetId: DimensionId = this.dimension === 'overworld' ? 'nether' : 'overworld';
+    const scale = targetId === 'nether' ? 1 / 8 : 8;
+    const rt = this.ensureRuntime(targetId);
+    const level = rt.level;
+    const approxX = Math.floor(this.player.pos.x * scale);
+    const approxZ = Math.floor(this.player.pos.z * scale);
+    const approxY = Math.max(level.minY + 2,
+      Math.min(level.minY + level.height - 5, Math.floor(this.player.pos.y)));
+
+    await this.loadDestinationChunks(rt, approxX >> 4, approxZ >> 4);
+    const portalLevel = level as unknown as PortalLevel;
+    const searchRadius = targetId === 'nether' ? 16 : 96;
+    let found = findClosestPortal(portalLevel, approxX, approxY, approxZ, searchRadius);
+    if (!found) found = createPortal(portalLevel, approxX, approxY, approxZ, axis);
+    if (!found) {
+      this.addChatLine('Unable to find a safe portal destination');
+      return;
+    }
+    const spawnX = found.x + (found.axis === 'x' ? 1 : 0.5);
+    const spawnZ = found.z + (found.axis === 'z' ? 1 : 0.5);
+    spawnPortal(this.player.pos.x, this.player.pos.y + 1, this.player.pos.z, 24);
+    await this.switchDimension(targetId, { x: spawnX, y: found.y + 0.1, z: spawnZ });
+    spawnPortal(spawnX, found.y + 1, spawnZ, 24);
+    this.sounds.play('entity.player.portal', spawnX, found.y + 1, spawnZ, 1, 1);
+  }
+
+
   private async restoreWorld(loaded: LoadedWorld): Promise<void> {
     const started = performance.now();
     // Keep the key set of every serialized chunk; bytes are read from IndexedDB on
     // demand and decode when the player first reaches them (ensureChunksAround,
     // max 2/tick). Reading/decoding the whole save here froze the main thread for
     // seconds on long-played worlds ("Opening world save 99%" / page not responding).
+    this.loadedChunkKeys = new Set(loaded.chunkKeys);
+    const savedView = loaded.player ? PlayerData.fromNbt(loaded.player) : null;
+    const savedDimension: DimensionId =
+      (savedView?.extra as { dimension?: unknown } | undefined)?.dimension === 'nether'
+        ? 'nether' : 'overworld';
+    // Every dimension runtime must know which chunks this save owns, otherwise returning
+    // to a parked overworld would regenerate pristine terrain over the player's edits.
+    for (const r of this.dimensions.values()) {
+      r.savedChunkCoords = this.collectSavedCoords(r.id);
+    }
+    const runtime = this.ensureRuntime(savedDimension);
+    runtime.savedChunkCoords = this.collectSavedCoords(savedDimension);
+    this.activateRuntime(runtime);
     this.savedChunkBytes.clear();
-    this.savedChunkCoords.clear();
     this.pendingSavedChunks.clear();
-    for (const key of loaded.chunkKeys) {
-      const m = /(-?\d+),(-?\d+)$/.exec(key);
-      if (m) this.savedChunkCoords.add(chunkKey(Number(m[1]), Number(m[2])));
+    // Boot generated the overworld spawn area before restoreWorld() ran. When the save is
+    // in another dimension, replace those pristine spawn chunks with their saved copies so
+    // edits around the spawn (portals, builds) survive the reload.
+    if (savedDimension !== 'overworld' && this.spawnSpot) {
+      const overworld = this.dimensions.get('overworld');
+      if (overworld) {
+        await this.loadDestinationChunks(
+          overworld, this.spawnSpot.x >> 4, this.spawnSpot.z >> 4, true,
+        );
+      }
     }
     // World-level villager/pet snapshots from a previous world must not leak into this one.
     this.villagerSnapshots.clear();
@@ -1599,7 +1922,7 @@ export class Game {
 
     // Read + decode only the 5x5 saved chunks around the saved player synchronously;
     // the rest stream in with the normal chunk pipeline as the player moves.
-    const savedPos = loaded.player ? PlayerData.fromNbt(loaded.player).pos : null;
+    const savedPos = savedView?.pos ?? null;
     const pcx = Math.floor((savedPos ?? this.player.pos).x) >> 4;
     const pcz = Math.floor((savedPos ?? this.player.pos).z) >> 4;
     const decoded: LevelChunk[] = [];
@@ -1679,16 +2002,18 @@ export class Game {
     const data = loaded.level.getCompoundOrEmpty('Data');
     const dayTime = Number(data.getLongOr('DayTime', BigInt(Math.trunc(this.level.time))));
     const gameTime = Number(data.getLongOr('Time', BigInt(Math.trunc(this.level.gameTime))));
-    if (dayTime > 0) this.level.time = dayTime;
-    if (gameTime > 0) this.level.gameTime = gameTime;
-
-    // level.dat WeatherData: Raining / RainTime / Thundering / ThunderTime.
-    this.level.setWeatherState({
-      raining: data.getBooleanOr('Raining', false),
-      rainTime: data.getIntOr('RainTime', 0),
-      thundering: data.getBooleanOr('Thundering', false),
-      thunderTime: data.getIntOr('ThunderTime', 0),
-    });
+    // level.dat is world-wide: every dimension level keeps the same clock/weather so a
+    // later switch back to the overworld does not rewind time.
+    for (const rt of this.dimensions.values()) {
+      if (dayTime > 0) rt.level.time = dayTime;
+      if (gameTime > 0) rt.level.gameTime = gameTime;
+      rt.level.setWeatherState({
+        raining: data.getBooleanOr('Raining', false),
+        rainTime: data.getIntOr('RainTime', 0),
+        thundering: data.getBooleanOr('Thundering', false),
+        thunderTime: data.getIntOr('ThunderTime', 0),
+      });
+    }
 
     // GameType: 0 survival, 1 creative, 2 adventure, 3 spectator (LevelStorage.createLevelDat).
     const gameType = data.getIntOr('GameType', -1);
@@ -1840,6 +2165,7 @@ export class Game {
       stats: this.stats.toJSON(),
       advancements: this.advancements.toJSON(),
       bedSpawn: this.bedSpawn,
+      dimension: this.dimension,
       effects: [...s.effects.entries()].map(([id, e]) => ({
         id, duration: e.duration, amplifier: e.amplifier,
       })),
@@ -2825,11 +3151,18 @@ export class Game {
       const dirt = this.textures.blockTextureLayer('block/dirt');
       if (dirt >= 0) return dirt;
     }
+    // 26.2 model particle texture ≈ the dominant quad texture of the state's first baked model
+    // (fixes torches/doors/plants whose particle sprite is not named like the block itself).
+    const quadLayer = this.renderer.stateParticleLayer(state);
+    if (quadLayer >= 0) return quadLayer;
     for (const candidate of [`block/${name}`, `block/${name}_top`, `block/${name}_side`, `block/${name}_still`]) {
       const layer = this.textures.blockTextureLayer(candidate);
       if (layer >= 0) return layer;
     }
-    return state % 1230;
+    // A garbage layer (the old `state % 1230`) sampled out of the texture array — WebGL2
+    // returns black for out-of-range layers — or an unrelated block. dirt is the safest sprite.
+    const dirt = this.textures.blockTextureLayer('block/dirt');
+    return dirt >= 0 ? dirt : 0;
   }
 
   /**
@@ -5396,6 +5729,13 @@ export class Game {
     if (!fire) return;
     this.level.setBlockState(t.x, t.y, t.z, fire);
     this.updateNeighbors(t.x, t.y, t.z);
+    // BaseFireBlock.onPlace: a fire lit inside an obsidian frame becomes a nether portal.
+    const axis: PortalAxis = hit.face === 4 || hit.face === 5 ? 'z' : 'x';
+    const shape = findEmptyPortalShape(this.portalLevel(), t.x, t.y, t.z, axis);
+    if (shape) {
+      createPortalBlocks(this.portalLevel(), shape);
+      this.sounds.play('block.portal.trigger', t.x + 0.5, t.y + 0.5, t.z + 0.5, 1, 1);
+    }
     if (this.options.gamemode !== 'creative') this.survival.getSelectedStack().hurtAndBreak(1);
     this.sounds.play('item.flintandsteel.use', t.x + 0.5, t.y + 0.5, t.z + 0.5, 1, 1);
     this.useCooldown = 10;
@@ -5906,13 +6246,14 @@ export class Game {
       inLava,
     };
     this.survival.tick(moved);
+    this.tickNetherPortal();
     this.syncPotionMovement();
     this.redstone.tick();
     this.tickHoppers();
     this.tickStatistics(moved.jumped);
     this.tickSleep();
     this.tickVillageGolemSpawn();
-    this.wanderingTraderSpawner.tick();
+    if (this.dimension === 'overworld') this.wanderingTraderSpawner.tick();
     this.survival.tickEnvironment(inLava, this.player.inWater, this.playerFireTicks > 0);
     // Container GUIs: open furnace menus cook one tick and mirror their progress into the screen.
     this.tickActiveMenu();

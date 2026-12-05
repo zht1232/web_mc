@@ -22,12 +22,6 @@ import { loadWorldgenData, NoiseChunkGenerator } from '../../vanilla/world/level
 import { loadStructureAssets } from '../../vanilla/world/level/levelgen/structure/StructureTemplate.js';
 import { LevelChunk, SECTION_VOLUME } from '../../vanilla/world/level/chunk/LevelChunk.js';
 
-const MIN_Y = -64;
-const HEIGHT = 384;
-const SECTION_COUNT = HEIGHT / 16; // 24
-/** 16 * 384 * 16 */
-const VOLUME = SECTION_COUNT * SECTION_VOLUME;
-
 // DOM and WebWorker libs are both in tsconfig's "lib", so `self` is typed as Window here.
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 
@@ -36,7 +30,7 @@ let generator: NoiseChunkGenerator | null = null;
 /** single-flight guard: every generate request may race the lazy load */
 let loading: Promise<void> | null = null;
 
-function ensureLoaded(base: string, seed: bigint): Promise<void> {
+function ensureLoaded(base: string, seed: bigint, dimension: string): Promise<void> {
   if (!loading) {
     loading = (async () => {
       // fetch inside the worker: /mc/blocks.json + /mc/blocks.bin + /mc/worldgen.json.
@@ -48,7 +42,7 @@ function ensureLoaded(base: string, seed: bigint): Promise<void> {
       mc = blocks;
       // Village pieces come from the generated NBT pack; null falls back to procedural pieces.
       const structureAssets = await loadStructureAssets(base, blocks);
-      generator = new NoiseChunkGenerator(blocks, worldgen, seed, 'overworld', true, structureAssets);
+      generator = new NoiseChunkGenerator(blocks, worldgen, seed, dimension, true, structureAssets);
     })();
     // a failed load must not poison the worker forever
     loading.catch(() => { loading = null; });
@@ -67,6 +61,7 @@ interface InitRequest {
   type: 'init';
   seed: string;
   base?: string;
+  dimension?: string;
 }
 
 function generate(id: number, cx: number, cz: number): void {
@@ -76,14 +71,22 @@ function generate(id: number, cx: number, cz: number): void {
 
   const started = performance.now();
 
+  // Dimension-specific column size (overworld 384, nether 128); the generator's noise
+  // settings are the single source of truth so the main thread can unpack with the same
+  // level.minY/height.
+  const minY = gen.minY;
+  const height = gen.height;
+  const sectionCount = height / 16;
+  const volume = sectionCount * SECTION_VOLUME;
+
   // Same call sequence the main thread used to make inline.
-  const chunk = new LevelChunk(cx, cz, MIN_Y, HEIGHT, data);
+  const chunk = new LevelChunk(cx, cz, minY, height, data);
   gen.generateChunk(chunk);
 
-  const states = new Uint16Array(VOLUME);
-  const biomes = new Uint8Array(VOLUME);
+  const states = new Uint16Array(volume);
+  const biomes = new Uint8Array(volume);
 
-  for (let s = 0; s < SECTION_COUNT; s++) {
+  for (let s = 0; s < sectionCount; s++) {
     const section = chunk.sections[s];
     if (!section) continue; // never created == all air
     const base = s * SECTION_VOLUME;
@@ -136,7 +139,7 @@ async function handle(msg: InitRequest | GenerateRequest): Promise<void> {
   if (msg.type === 'init') {
     const seed = BigInt(msg.seed); // seed travels as a decimal string: no 64 bit number loss
     try {
-      await ensureLoaded(msg.base ?? '/mc', seed);
+      await ensureLoaded(msg.base ?? '/mc', seed, msg.dimension ?? 'overworld');
       ctx.postMessage({ type: 'ready' });
     } catch (err) {
       ctx.postMessage({

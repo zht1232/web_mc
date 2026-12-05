@@ -137,10 +137,24 @@ export class RedstoneSystem {
   private wireSuppressed = false;
 
   constructor(
-    private readonly level: ClientLevel,
+    private level: ClientLevel,
     private readonly mc: MinecraftData,
     private readonly hooks: RedstoneHooks,
   ) {}
+
+  /** Dimension switch: the same wiring drives whichever level is currently active. */
+  setLevel(level: ClientLevel): void {
+    this.level = level;
+    this.now = 0;
+    this.queue.length = 0;
+    this.queued.clear();
+    this.scheduled.clear();
+    this.activePlates.clear();
+    this.activeTripwires.clear();
+    this.comparatorOutput.clear();
+    this.torchToggles.clear();
+    this.wireSuppressed = false;
+  }
 
   // ---------------------------------------------------------------- entry points
 

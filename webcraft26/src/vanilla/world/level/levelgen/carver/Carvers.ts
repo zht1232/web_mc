@@ -51,6 +51,7 @@ export interface CarveChunkStats {
   carvedBlocks: number;
   caveCarved: number;
   canyonCarved: number;
+  netherCaveCarved: number;
   fluidBlocks: number;
   lavaBlocks: number;
   /** Highest y touched by a carver (the top 7 blocks must never be carved). */
@@ -152,6 +153,7 @@ export interface CarvingContext {
 }
 
 type SkipChecker = (xd: number, yd: number, zd: number, y: number) => boolean;
+type CarveBlockFn = (x: number, y: number, z: number, hasGrass: boolean) => boolean;
 
 interface Carver<C extends CarverConfigJson> {
   readonly type: string;
@@ -168,11 +170,10 @@ interface Carver<C extends CarverConfigJson> {
 
 /** WorldCarver.carveEllipsoid. */
 function carveEllipsoid(
-  ctx: CarvingContext, config: CarverConfigJson, chunk: LevelChunk,
-  mask: CarvingMask, stats: CarveChunkStats,
+  ctx: CarvingContext, chunk: LevelChunk, mask: CarvingMask,
   x: number, y: number, z: number,
   horizontalRadius: number, verticalRadius: number,
-  skipChecker: SkipChecker,
+  skipChecker: SkipChecker, carveAt: CarveBlockFn,
 ): boolean {
   const centerX = chunk.x * 16 + 8;
   const centerZ = chunk.z * 16 + 8;
@@ -205,7 +206,7 @@ function carveEllipsoid(
         mask.set(xIndex, worldY, zIndex);
         const before = ctx.blockName(ctx.access.get(worldX, worldY, worldZ));
         if (before === 'grass_block' || before === 'mycelium') hasGrass = true;
-        carved = carveBlock(ctx, config, worldX, worldY, worldZ, stats, hasGrass) || carved;
+        carved = carveAt(worldX, worldY, worldZ, hasGrass) || carved;
       }
     }
   }
@@ -213,7 +214,7 @@ function carveEllipsoid(
 }
 
 /** WorldCarver.carveBlock. */
-function carveBlock(
+function carveBlockDefault(
   ctx: CarvingContext, config: CarverConfigJson,
   x: number, y: number, z: number,
   stats: CarveChunkStats, hasGrass: boolean,
@@ -262,10 +263,36 @@ function canReach(chunkX: number, chunkZ: number, x: number, z: number, step: nu
 // ---------------------------------------------------------------------------
 
 class CaveWorldCarver implements Carver<CarverConfigJson> {
-  readonly type = 'minecraft:cave';
+  readonly type: string = 'minecraft:cave';
 
   isStart(config: CarverConfigJson, random: CarverRandom): boolean {
     return random.nextFloat() <= (config.probability ?? 0);
+  }
+
+  /** CaveWorldCarver.getCaveBound */
+  protected caveBound(): number { return 15; }
+
+  /** CaveWorldCarver.getThickness (the 1/10 widening is part of the base carver). */
+  protected getThickness(random: CarverRandom): number {
+    let thickness = random.nextFloat() * 2 + random.nextFloat();
+    if (random.nextInt(10) === 0) thickness *= random.nextFloat() * random.nextFloat() * 3 + 1;
+    return thickness;
+  }
+
+  /** CaveWorldCarver.getYScale */
+  protected getYScale(): number { return 1.0; }
+
+  /** WorldCarver.carveBlock; nether_cave overrides this to place lava/air by absolute height. */
+  protected carveBlock(
+    ctx: CarvingContext, config: CarverConfigJson,
+    x: number, y: number, z: number,
+    stats: CarveChunkStats, hasGrass: boolean,
+  ): boolean {
+    return carveBlockDefault(ctx, config, x, y, z, stats, hasGrass);
+  }
+
+  private carveClosure(ctx: CarvingContext, config: CarverConfigJson, stats: CarveChunkStats): CarveBlockFn {
+    return (x, y, z, hasGrass) => this.carveBlock(ctx, config, x, y, z, stats, hasGrass);
   }
 
   carve(
@@ -273,7 +300,8 @@ class CaveWorldCarver implements Carver<CarverConfigJson> {
     sourceChunkX: number, sourceChunkZ: number, mask: CarvingMask, stats: CarveChunkStats,
   ): boolean {
     const maxDistance = (4 * 2 - 1) * 16;
-    const caveCount = random.nextInt(random.nextInt(random.nextInt(15) + 1) + 1);
+    const caveCount = random.nextInt(random.nextInt(random.nextInt(this.caveBound()) + 1) + 1);
+    const carveAt = this.carveClosure(ctx, config, stats);
 
     for (let cave = 0; cave < caveCount; cave++) {
       const x = sourceChunkX * 16 + random.nextInt(16);
@@ -289,21 +317,19 @@ class CaveWorldCarver implements Carver<CarverConfigJson> {
         const yScale = sampleFloat(config.yScale, random);
         const thickness = 1 + random.nextFloat() * 6;
         const horizontalRadius = 1.5 + Math.sin(Math.PI / 2) * thickness;
-        carveEllipsoid(ctx, config, ctx.chunkForCarving, mask, stats,
-          x + 1, y, z, horizontalRadius, horizontalRadius * yScale, skip);
+        carveEllipsoid(ctx, ctx.chunkForCarving, mask,
+          x + 1, y, z, horizontalRadius, horizontalRadius * yScale, skip, carveAt);
         tunnels += random.nextInt(4);
       }
 
       for (let i = 0; i < tunnels; i++) {
         const horizontalRotation = random.nextFloat() * Math.PI * 2;
         const verticalRotation = (random.nextFloat() - 0.5) / 4;
-        const thickness = random.nextFloat() * 2 + random.nextFloat();
-        let thick = thickness;
-        if (random.nextInt(10) === 0) thick *= random.nextFloat() * random.nextFloat() * 3 + 1;
+        const thickness = this.getThickness(random);
         const distance = maxDistance - random.nextInt(Math.floor(maxDistance / 4));
         this.createTunnel(ctx, config, random.nextLong(), x, y, z,
-          horizontalRadiusMultiplier, verticalRadiusMultiplier, thick,
-          horizontalRotation, verticalRotation, 0, distance, 1,
+          horizontalRadiusMultiplier, verticalRadiusMultiplier, thickness,
+          horizontalRotation, verticalRotation, 0, distance, this.getYScale(),
           mask, skip, stats);
       }
     }
@@ -321,6 +347,7 @@ class CaveWorldCarver implements Carver<CarverConfigJson> {
     const random = new LegacyRandomSource(tunnelSeed);
     const splitPoint = random.nextInt(Math.floor(dist / 2)) + Math.floor(dist / 4);
     const steep = random.nextInt(6) === 0;
+    const carveAt = this.carveClosure(ctx, config, stats);
     let yRota = 0;
     let xRota = 0;
     let x = startX, y = startY, z = startZ;
@@ -355,10 +382,40 @@ class CaveWorldCarver implements Carver<CarverConfigJson> {
 
       if (random.nextInt(4) !== 0) {
         if (!canReach(ctx.chunkForCarving.x, ctx.chunkForCarving.z, x, z, currentStep, dist, thickness)) return;
-        carveEllipsoid(ctx, config, ctx.chunkForCarving, mask, stats,
-          x, y, z, horizontalRadius * horizontalRadiusMultiplier, verticalRadius * verticalRadiusMultiplier, skip);
+        carveEllipsoid(ctx, ctx.chunkForCarving, mask,
+          x, y, z, horizontalRadius * horizontalRadiusMultiplier, verticalRadius * verticalRadiusMultiplier, skip, carveAt);
       }
     }
+  }
+}
+
+/**
+ * NetherWorldCarver: the nether variant of the cave carver. It widens/talls the tunnels, caps the
+ * lava at minGenY+31 instead of using the aquifer, and replaces the nether-specific block tag.
+ */
+class NetherCaveWorldCarver extends CaveWorldCarver {
+  readonly type: string = 'minecraft:nether_cave';
+
+  protected caveBound(): number { return 10; }
+
+  protected getThickness(random: CarverRandom): number {
+    return (random.nextFloat() * 2 + random.nextFloat()) * 2;
+  }
+
+  protected getYScale(): number { return 5.0; }
+
+  protected carveBlock(
+    ctx: CarvingContext, _config: CarverConfigJson,
+    x: number, y: number, z: number,
+    stats: CarveChunkStats, _hasGrass: boolean,
+  ): boolean {
+    if (!ctx.replaceable.has(ctx.blockName(ctx.access.get(x, y, z)))) return false;
+    const carvedState = y <= ctx.minGenY + 31 ? ctx.lava : ctx.air;
+    ctx.access.set(x, y, z, carvedState);
+    stats.carvedBlocks++;
+    if (y > stats.maxCarvedY) stats.maxCarvedY = y;
+    if (carvedState === ctx.lava) stats.lavaBlocks++;
+    return true;
   }
 }
 
@@ -437,7 +494,9 @@ class CanyonWorldCarver implements Carver<CarverConfigJson> {
           const w = widthFactors[yIndex - 1] ?? widthFactors[yIndex] ?? 1;
           return (xd * xd + zd * zd) * w + yd * yd / 6 >= 1;
         };
-        carveEllipsoid(ctx, config, ctx.chunkForCarving, mask, stats, x, y, z, horizontalRadius, verticalRadius, skip);
+        const carveAt: CarveBlockFn = (bx, by, bz, hasGrass) =>
+          carveBlockDefault(ctx, config, bx, by, bz, stats, hasGrass);
+        carveEllipsoid(ctx, ctx.chunkForCarving, mask, x, y, z, horizontalRadius, verticalRadius, skip, carveAt);
       }
     }
   }
@@ -479,11 +538,19 @@ export interface CarverEngineOptions {
   air: number;
   water: number;
   lava: number;
+  /** carver types this dimension uses (e.g. nether_cave only in the nether) */
+  carverTypes?: readonly string[];
+}
+
+interface ConfiguredCarverEntry {
+  carver: Carver<CarverConfigJson>;
+  config: CarverConfigJson;
+  /** block names (no namespace) this carver may replace, from config.replaceable */
+  replaceable: Set<string>;
 }
 
 export class CarverEngine {
-  private readonly carvers = new Map<string, { carver: Carver<CarverConfigJson>; config: CarverConfigJson }>();
-  private readonly replaceable: Set<string>;
+  private readonly carvers = new Map<string, ConfiguredCarverEntry>();
   private readonly stateName: string[];
   /** source chunk -> biome id at y=0; the same 17x17 ring is re-queried by every target chunk */
   private readonly biomeCache = new Map<number, number>();
@@ -492,25 +559,33 @@ export class CarverEngine {
     mc: MinecraftData,
     private readonly opts: CarverEngineOptions,
     configured: Record<string, ConfiguredCarverJson>,
-    replaceableTag: string[],
+    blockTags: Record<string, string[]>,
+    defaultReplaceableTag = 'minecraft:overworld_carver_replaceables',
   ) {
-    this.replaceable = new Set(replaceableTag.map((n) => n.replace('minecraft:', '')));
     this.stateName = new Array<string>(mc.stateCount);
     for (let i = 0; i < mc.stateCount; i++) this.stateName[i] = mc.blockOf(i).name;
 
     for (const [id, json] of Object.entries(configured)) {
+      if (this.opts.carverTypes && !this.opts.carverTypes.includes(json.type)) continue;
       const carver = this.makeCarver(json.type);
-      if (carver) this.carvers.set(id, { carver, config: json.config ?? {} });
+      if (!carver) continue;
+      const raw = json.config?.replaceable;
+      const tag = typeof raw === 'string' && raw.startsWith('#') ? raw.slice(1) : defaultReplaceableTag;
+      const replaceable = new Set((blockTags[tag] ?? []).map((n) => n.replace('minecraft:', '')));
+      this.carvers.set(id, { carver, config: json.config ?? {}, replaceable });
     }
   }
 
   get configuredCount(): number { return this.carvers.size; }
 
+  /** Configured carver ids that the engine actually implements (tests/debug use this). */
+  get configuredIds(): string[] { return [...this.carvers.keys()]; }
+
   private makeCarver(type: string): Carver<CarverConfigJson> | null {
     switch (type) {
       case 'minecraft:cave': return new CaveWorldCarver();
       case 'minecraft:canyon': return new CanyonWorldCarver();
-      // nether_cave needs the nether dimension; unsupported carvers are skipped.
+      case 'minecraft:nether_cave': return new NetherCaveWorldCarver();
       default: return null;
     }
   }
@@ -525,9 +600,10 @@ export class CarverEngine {
   ): CarveChunkStats | null {
     if (this.carvers.size === 0) return null;
     const stats: CarveChunkStats = {
-      carvedBlocks: 0, caveCarved: 0, canyonCarved: 0, fluidBlocks: 0, lavaBlocks: 0, maxCarvedY: -Infinity,
+      carvedBlocks: 0, caveCarved: 0, canyonCarved: 0, netherCaveCarved: 0,
+      fluidBlocks: 0, lavaBlocks: 0, maxCarvedY: -Infinity,
     };
-    const ctx: CarvingContext = {
+    const baseCtx = {
       minGenY: this.opts.minY,
       genDepth: this.opts.height,
       aquifer: noiseChunk.aquifer,
@@ -535,11 +611,11 @@ export class CarverEngine {
       air: this.opts.air,
       water: this.opts.water,
       lava: this.opts.lava,
-      blockName: (state) => this.stateName[state] ?? 'air',
-      replaceable: this.replaceable,
-      topMaterial: (x, y, z, underFluid) => this.opts.topMaterial(chunk, access, noiseChunk, wgHeight, x, y, z, underFluid),
+      blockName: (state: number) => this.stateName[state] ?? 'air',
+      topMaterial: (x: number, y: number, z: number, underFluid: boolean) =>
+        this.opts.topMaterial(chunk, access, noiseChunk, wgHeight, x, y, z, underFluid),
       chunkForCarving: chunk,
-    } as CarvingContext;
+    };
 
     const random = new LegacyRandomSource(0n);
     const mask = new CarvingMask(chunk.x, chunk.z, this.opts.minY, this.opts.height);
@@ -559,12 +635,15 @@ export class CarverEngine {
         for (let index = 0; index < list.length; index++) {
           const entry = this.carvers.get(list[index]);
           if (!entry) continue;
+          const ctx: CarvingContext = { ...baseCtx, replaceable: entry.replaceable };
           setLargeFeatureSeed(random, this.opts.seed + BigInt(index), sourceX, sourceZ);
           if (!entry.carver.isStart(entry.config, random, ctx)) continue;
           const before = stats.carvedBlocks;
           entry.carver.carve(ctx, entry.config, random, sourceX, sourceZ, mask, stats);
-          if (entry.carver.type === 'minecraft:cave' && stats.carvedBlocks > before) stats.caveCarved += stats.carvedBlocks - before;
-          if (entry.carver.type === 'minecraft:canyon' && stats.carvedBlocks > before) stats.canyonCarved += stats.carvedBlocks - before;
+          const delta = stats.carvedBlocks - before;
+          if (delta > 0 && entry.carver.type === 'minecraft:cave') stats.caveCarved += delta;
+          if (delta > 0 && entry.carver.type === 'minecraft:canyon') stats.canyonCarved += delta;
+          if (delta > 0 && entry.carver.type === 'minecraft:nether_cave') stats.netherCaveCarved += delta;
         }
       }
     }

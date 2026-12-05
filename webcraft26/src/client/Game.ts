@@ -5227,7 +5227,9 @@ export class Game {
     this.scaleProbeMs += dt;
     this.scaleProbeFrames++;
     if (dt > this.scaleProbeMax) this.scaleProbeMax = dt;
-    if (this.scaleProbeFrames < 45) return;
+    // 45 frames is ~0.75 s at 60 fps but 11 s at 4 fps; also decide by elapsed time so a
+    // badly GPU-bound machine drops its scale within a second instead of after a long wait.
+    if (this.scaleProbeFrames < 45 && this.scaleProbeMs < 1200) return;
     const avg = this.scaleProbeMs / this.scaleProbeFrames;
     const worst = this.scaleProbeMax;
     this.scaleProbeMs = 0;
@@ -5235,13 +5237,17 @@ export class Game {
     this.scaleProbeMax = 0;
     const target = this.pacer.target();
     // 区块流式加载期间帧间隔必然抖（一个 chunk 就是一次长任务），这时候降分辨率既救不了
-    // 主线程又会把画面永久调糊 —— 只在「世界基本稳定」的窗口里做决定。
-    if (worst > target * 3) { this.scaleQuiet = 0; return; }
-    const gpuBound = cpuMs < target * 0.6;
-    if (avg > target * 1.12 && gpuBound && this.renderScale > 0.55) {
+    // 主线程又会把画面永久调糊 —— 只在「世界基本稳定」的窗口里做决定。但如果平均值本身
+    // 就远高于目标（例如显卡只有 4 fps），那已经不是偶发长任务，必须降分辨率。
+    if (worst > target * 3 && avg < target * 3) { this.scaleQuiet = 0; return; }
+    // 主线程耗时远小于帧间隔时，剩下的时间在等 GPU / 合成器；这比固定阈值更能识别
+    // "CPU 每个 chunk 卡一下，但平均帧率仍被 GPU 拖死" 的情况。
+    const gpuBound = cpuMs < Math.max(target * 0.6, dt * 0.5);
+    if (avg > target * 1.12 && gpuBound && this.renderScale > 0.4) {
       // 降档前先记住「上一档撑不住」，上限随每次失败下移，避免在两档之间来回抖
       this.scaleCeiling = Math.min(this.scaleCeiling, this.renderScale);
-      this.renderScale = Math.max(0.55, this.renderScale * 0.85);
+      const step = avg > target * 2 ? 0.7 : 0.85;
+      this.renderScale = Math.max(0.4, this.renderScale * step);
       this.scaleQuiet = 0;
       this.applyRenderScale();
       console.log(`[perf] render scale ${(this.renderScale * 100).toFixed(0)}% (frame ${avg.toFixed(1)} ms)`);

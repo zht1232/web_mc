@@ -2033,13 +2033,24 @@ export class Game {
       list.push([id, rec]);
     }
 
+    // A legacy save can hold tens of thousands of passive animals inside the loaded
+    // radius. Spawning all of them in the first frame freezes the game before any
+    // tick can run, so restore at most this many chunk-record entities per activation
+    // pass and permanently drop the excess animals (villagers/pets live in snapshots
+    // and are exempt).
+    let restoreBudget = 900;
+    const savedKeep = new Set([
+      'villager', 'wandering_trader', 'trader_llama', 'iron_golem', 'snow_golem',
+      'cat', 'wolf', 'parrot', 'allay', 'armor_stand', 'item_frame', 'glow_item_frame',
+      'painting', 'leash_knot',
+    ]);
+
     for (let dz = -r; dz <= r; dz++) {
       for (let dx = -r; dx <= r; dx++) {
         const chunk = this.level.getChunk(pcx + dx, pcz + dz);
         if (!chunk) continue;
         chunk.entitiesActive = true;
-        const key = `${chunk.x},${chunk.z}`;
-        for (const [oldId, rec] of offlineVillagers.get(key) ?? []) {
+        const key = `${chunk.x},${chunk.z}`;        for (const [oldId, rec] of offlineVillagers.get(key) ?? []) {
           if (liveIds.has(oldId)) continue;
           const e = this.entityManager.spawn('villager', rec.x, rec.y, rec.z);
           if (!(e instanceof Villager)) continue;
@@ -2064,7 +2075,15 @@ export class Game {
         const records = chunk.entities;
         chunk.hadEntities = true;
         chunk.entities = [];
-        for (const rec of records) this.spawnSavedEntity(rec);
+        for (const rec of records) {
+          if (restoreBudget <= 0) {
+            const type = rec.type.replace(/^minecraft:/, '');
+            if (!savedKeep.has(type)) continue; // drop runaway passive animals for good
+          } else {
+            restoreBudget--;
+          }
+          this.spawnSavedEntity(rec);
+        }
       }
     }
   }

@@ -77,6 +77,8 @@ const MAX_SPAWN_CLUSTER_SIZE = 4;
  */
 const ENTITY_BUDGET = 1600;
 const ENTITY_CULL_TARGET = 1000;
+/** No throwaway mob may be added above this; the cull then reduces to the budget. */
+const ENTITY_ADD_LIMIT = 2200;
 const ITEM_CULL_DISTANCE_SQR = 64 * 64;
 /** Never budget-cull animals this close to the player (pets/farms pocket). */
 const MIN_KEEP_DISTANCE_SQR = 24 * 24;
@@ -252,6 +254,19 @@ export class EntityManager implements MobWorld {
   // ---- entity add / query -------------------------------------------------
 
   addEntity(e: Entity): void {
+    // Absolute safety valve: no code path (chunk save restore, structure records, spawners)
+    // may push the live throwaway-mob count past the hard limit. The adaptive cull above then
+    // walks it back down to the budget. Pets/villagers/named entities are never refused.
+    if (this.entities.length >= ENTITY_ADD_LIMIT && e instanceof Mob && !e.tamed) {
+      const name = e.getTypeName().replace(/^minecraft:/, '');
+      if (!ENTITY_CULL_KEEP.has(name)) {
+        const cat = e.getCategory();
+        if (cat === MobCategory.CREATURE || cat === MobCategory.AMBIENT
+          || cat === MobCategory.WATER_CREATURE || cat === MobCategory.WATER_AMBIENT
+          || cat === MobCategory.UNDERGROUND_WATER_CREATURE || cat === MobCategory.AXOLOTLS
+          || cat === MobCategory.MONSTER) return;
+      }
+    }
     e.id = this.nextId++;
     e.world = this;
     e.random = new XoroshiroRandomSource(this.seedBig ^ BigInt(e.id));

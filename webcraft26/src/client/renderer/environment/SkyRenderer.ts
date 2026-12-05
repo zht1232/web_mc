@@ -64,9 +64,23 @@ uniform float uAspect;
 uniform float uSkyEnd;
 uniform float uFogAlpha;
 uniform int uMode;          // 0 = top sky, 1 = dark bottom disc
+// SUN_MOON_STYLE >= 2 (program/gbuffers_skybasic.glsl:55-165): the pack draws the sun and moon
+// procedurally into the sky pass instead of texturing the vanilla quads.
+uniform sampler2D uNoise;
+uniform vec3 uMoonWorldDir;
+uniform vec3 uMoonPhaseDir;
+uniform float uMoonPhase;
+uniform int uProceduralCelestial;
 out vec4 fragColor;
 ${COMPLEMENT_SKY_GLSL}
 ${BAYER_GLSL}
+
+// lib/util/commonFunctions.glsl GetHorizonFactor with SUN_MOON_HORIZON defined.
+float skyHorizonFactor(float XdotU) {
+  float h = clamp((XdotU + 0.1) * 10.0, 0.0, 1.0);
+  h *= h;
+  return h * h * (3.0 - 2.0 * h);
+}
 
 void main() {
   vec3 dir = normalize(uCamForward
@@ -76,6 +90,48 @@ void main() {
   if (uMode == 0) {
     if (dir.y <= 0.0) discard;
     vec3 sky = complementSky(dir, bayer64(gl_FragCoord.xy), true, true);
+
+    if (uProceduralCelestial == 1) {
+      float VdotS = dot(dir, uSunWorldDir);
+      float absVdotS = abs(VdotS);
+      // sunSizeFactor1/sunSizeFactor2/moonCrescentOffset/moonPhaseFactor*: pack SUN_MOON_STYLE 2.
+      if (absVdotS > 0.9975) {
+        float sunMoonMixer = sqrt(400.0 * (absVdotS - 0.9975));
+        sunMoonMixer *= 1.0 - 0.4 * uRainFactor2;       // SUN_MOON_DURING_RAIN
+        if (VdotS > 0.0) {
+          sunMoonMixer = skyPow2(sunMoonMixer) * skyHorizonFactor(uSunWorldDir.y);
+          sky = mix(sky, vec3(0.9, 0.5, 0.3) * 25.0, sunMoonMixer);
+        } else {
+          float horizonFactor = skyHorizonFactor(-uSunWorldDir.y);
+          sunMoonMixer = max(sunMoonMixer - 0.25, 0.0) * 1.33333 * horizonFactor;
+
+          // Moon surface: 3-octave sample of the pack's noise field in star coordinates.
+          vec2 starCoord = dir.xz / (dir.y + length(dir.xz)) * 0.5 + 0.617;
+          float moonNoise = texture(uNoise, starCoord).g
+            + texture(uNoise, starCoord * 2.5).g * 0.7
+            + texture(uNoise, starCoord * 5.0).g * 0.5;
+          moonNoise = max(moonNoise - 0.75, 0.0) * 1.7;
+          vec3 moonColor = vec3(0.38, 0.4, 0.5)
+            * (1.2 - (0.2 + 0.2 * skySqrt1(uNightFactor)) * moonNoise);
+
+          if (uMoonPhase > 0.5) {
+            moonColor *= abs(uMoonPhase - 4.0) < 0.5 ? 10.0 : 8.5;
+            // The crescent is carved by the angle to the phase-shifted sun direction.
+            float phaseMask = pow(abs(dot(dir, uMoonPhaseDir)), 750.0) * 2.45;
+            sunMoonMixer *= skyPow2(1.0 - min(phaseMask, 1.0));
+          } else {
+            moonColor *= 4.0;
+          }
+
+          // Soft halo (月晕): faint scattering around the moon, fading with daylight/rain.
+          float halo = pow(max(dot(dir, uMoonWorldDir), 0.0), 28.0)
+            * 0.16 * (1.0 - 0.85 * uRainFactor2);
+          sky += vec3(0.32, 0.38, 0.55) * halo * (1.0 - uSunVisibility);
+          sky = mix(sky, moonColor, sunMoonMixer);
+        }
+      }
+    }
+
     // Narrow horizon blend to the fog colour so the dome meets distant terrain without a seam.
     float horizon = 1.0 - smoothstep(0.0, 0.06, dir.y);
     fragColor = vec4(mix(sky, uFogColor, horizon * 0.6), 1.0);
@@ -202,6 +258,14 @@ export class SkyRenderer {
   endSky: boolean;
   /** Moon phase override (0..7); render(..., level) overrides it when present. */
   moonPhase = 0;
+  /**
+   * SUN_MOON_STYLE 2: the pack draws both bodies procedurally in the sky shader (soft disc +
+   * atmospheric glow + phase crescent) instead of the vanilla textured quads. Falls back to
+   * `textured` while no noise texture is bound (the moon surface samples it).
+   */
+  celestialStyle: 'procedural' | 'textured' = 'procedural';
+  /** lib/textures/noise.png equivalent (TextureManager.noise) for the procedural moon surface. */
+  noiseTexture: WebGLTexture | null = null;
   /** visual/sky_fog_end_distance, clipped by the render distance like FogRenderer does. */
   skyFogEnd: number;
   /** Optional display-space fog tint (the renderer blends the pale vanilla fog toward the sky). */
@@ -387,6 +451,18 @@ export class SkyRenderer {
     });
 
     // ---- 1. top sky: Complementary GetSky() (sunset band + glare are part of the model) ----
+    // SUN_MOON_STYLE 2 draws the sun/moon inside this same pass; the vanilla texture quads are
+    // skipped below so the bodies are not painted twice.
+    const phase = level ? moonPhaseOf(level) : this.moonPhase;
+    const useProcedural = this.celestialStyle === 'procedural' && this.noiseTexture !== null;
+    const moonRad = (sky.moonAngleDeg * Math.PI) / 180;
+    const moonDir: [number, number, number] = [-Math.sin(moonRad), Math.cos(moonRad), 0];
+    // Phase light direction: the sun's celestial angle shifted by the pack's moonCrescentOffset
+    // (0.0055 of a full turn, sign flips after the new moon).
+    const phaseOffset = (phase > 4 ? -1 : 1) * 0.0055 * Math.PI * 2;
+    const phaseRad = (sky.sunAngleDeg * Math.PI) / 180 - phaseOffset;
+    const phaseDir: [number, number, number] = [-Math.sin(phaseRad), Math.cos(phaseRad), 0];
+
     this.skyProgram.use();
     this.skyProgram.set3f('uFogColor', fogRgb[0], fogRgb[1], fogRgb[2]);
     this.skyProgram.set3f('uCamRight', right[0], right[1], right[2]);
@@ -397,6 +473,13 @@ export class SkyRenderer {
     this.skyProgram.set1f('uSkyEnd', skyFogEnd);
     this.skyProgram.set1f('uFogAlpha', 1);
     this.skyProgram.set1i('uMode', 0);
+    this.skyProgram.set1i('uProceduralCelestial', useProcedural ? 1 : 0);
+    this.skyProgram.set3f('uMoonWorldDir', ...moonDir);
+    this.skyProgram.set3f('uMoonPhaseDir', ...phaseDir);
+    this.skyProgram.set1f('uMoonPhase', phase);
+    this.skyProgram.set1i('uNoise', 1);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.noiseTexture ?? this.bodies.sun);
     setComplementSkyUniforms(this.skyProgram, complementSkyUniforms(sky, rain));
     gl.bindVertexArray(this.quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
@@ -406,15 +489,18 @@ export class SkyRenderer {
     setOverlayBlend(gl);
 
     const sunAngle = sky.sunAngleDeg * (Math.PI / 180);
-    celestialModelMatrix(sunAngle, this.opts.sunScale, this.opts.celestialDistance, this.model);
-    this.drawCelestial(this.bodies.sun, false, rainBrightness, camera);
+    if (!useProcedural) {
+      celestialModelMatrix(sunAngle, this.opts.sunScale, this.opts.celestialDistance, this.model);
+      this.drawCelestial(this.bodies.sun, false, rainBrightness, camera);
+    }
 
     // MOON_PHASE comes from the MOON timeline (24 000 * 8 tick period), so it needs the
     // wall clock: level.gameTime, not the wrapped level.time the SkyState is sampled from.
-    const phase = level ? moonPhaseOf(level) : this.moonPhase;
     const moonAngle = sky.moonAngleDeg * (Math.PI / 180);
-    celestialModelMatrix(moonAngle, this.opts.moonScale, this.opts.celestialDistance, this.model);
-    this.drawCelestial(this.bodies.moonTexture(phase), true, rainBrightness, camera);
+    if (!useProcedural) {
+      celestialModelMatrix(moonAngle, this.opts.moonScale, this.opts.celestialDistance, this.model);
+      this.drawCelestial(this.bodies.moonTexture(phase), true, rainBrightness, camera);
+    }
 
     if (sky.starBrightness > 0 && this.starProgram && this.starVao && this.starVertexCount > 0) {
       this.starProgram.use();

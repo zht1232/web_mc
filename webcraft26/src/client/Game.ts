@@ -672,6 +672,8 @@ export class Game {
     await this.worldItemRenderer.init('/mc');
     await this.heldItemRenderer.init('/mc');
     await this.skyRenderer.init();
+    // Procedural moon surface (SUN_MOON_STYLE 2) samples the pack's noise field.
+    this.skyRenderer.noiseTexture = this.textures.noise;
     await this.cloudRenderer.init();
     await this.weatherRenderer.init();
     await this.particles.init({ blockArray: this.textures.block.texture });

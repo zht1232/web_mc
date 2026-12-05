@@ -255,6 +255,19 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
       验证：`test-volumetric-clouds` **5/5**（云层覆盖率 43.4%、开关 41% 像素改变、
       日落与 GL error 0），截图 `shots/diag/clouds-on/off-vanilla.png`、
       `clouds-below-on/off-vanilla.png`、`clouds-sunset.png`
+- [x] 太阳 / 月亮样式（`SUN_MOON_STYLE 2`，2026-12-05）：`SkyRenderer.celestialStyle` 默认
+      `procedural`——日面按 `mix(sky, vec3(0.9,0.5,0.3)*25, sunMoonMixer)`（含 horizon/rain
+      因子与 GetSky glare），HDR 35 倍直接驱动 bloom；月面用 3 阶 `noisetex` 表面纹理 +
+      `moonCrescentOffset` 相位切蚀 + 柔和月晕；原版贴图 quad 保留为 `textured` A/B 回退。
+      验证：`test-sky-celestial` C1/C2 全绿（日面/贴图差异 5226 px、月面差异 15479 px、
+      半月亮面像素 440→166），截图 `shots/diag/sky-c1-sun-procedural.png`、
+      `sky-c2-moon-procedural.png`、`sky-c2-moon-phase2.png`
+- [x] 云影投地（`CLOUD_SHADOWS`，2026-12-05）：`TERRAIN_FRAG.getCloudShadow()` 按
+      `lib/lighting/cloudShadows.glsl` + `cloudCoord.glsl`，沿太阳射线把片元投到 192.33 云层，
+      用与体积云同一张覆盖率纹理（narrowness 0.07 / roundness 0.35 / 1 block/s 风 /
+      `sqrt3(1-|EdotL|)`）；只压暗直接天光项，`renderer.cloudShadowsEnabled` 可开关。
+      验证：`test-sky-celestial` C3 全绿（云影掩码 88629 px、A/B 103569 px 改变、
+      云下平均亮度 135.8→112.6），截图 `shots/diag/sky-c3-cloudshadow-*.png`
 - [ ] 景深（DOF，`program/deferred*/final` 中的手部/近景模糊）
 - [x] 云/星空进入水面反射：按 `SKY_EFFECT_REFLECTION_TRANSLUCENT`（DETAIL_QUALITY>=3，
       仅 high/ultra）在 TERRAIN_FRAG 的水面 GetSky 上叠加 `stars.glsl` 星空

@@ -134,6 +134,11 @@ uniform int uSkyReflectEffects;
 uniform sampler2D uCloudNoise;
 uniform vec3 uCloudAmbientColor;
 uniform vec3 uCloudLightColor;
+// Cloud shadows (CLOUD_SHADOWS): project the fragment onto the cloud deck and sample the same
+// coverage field as the volumetric clouds; uCloudShadows = 0 keeps the unshadowed result.
+uniform float uCloudAltitude;
+uniform float uCloudWind;
+uniform int uCloudShadows;
 
 // Complementary Reimagined r5.9.3 sky model, shared with the sky pass (see ComplementSky.ts).
 ${COMPLEMENT_SKY_GLSL}
@@ -176,6 +181,26 @@ vec2 reflCloudCoord(vec2 pos, float roundness) {
   f = smoothstep(vec2(0.5 - roundness), vec2(0.5 + roundness), f);
   coord = i + f;
   return (coord - 0.5) * signCoord / 256.0;
+}
+
+/**
+ * lib/lighting/cloudShadows.glsl (CLOUDS_REIMAGINED branch): trace the fragment along the sun
+ * ray to the cloud deck, transform exactly like the volumetric-cloud pass and read the coverage
+ * field. Returns 1 (clear) .. 0.15 (inside a cloud shadow).
+ */
+float getCloudShadow(vec3 worldPos) {
+  if (uCloudShadows == 0 || uSunDir.y <= 0.02) return 1.0;
+  float distToLayer = uCloudAltitude - worldPos.y;
+  if (distToLayer <= 0.0) return 1.0;
+  vec3 p = worldPos + uSunDir * (distToLayer / uSunDir.y);
+  p.z -= uCloudWind;             // ModifyTracePos: syncedTime wind (1 block/s)
+  p.x += uCloudAltitude * 64.0;
+  p.xz *= 0.07;                  // cloudNarrowness
+  float cloudSample = texture(uCloudNoise, reflCloudCoord(p.xz, 0.35)).b;
+  cloudSample *= clamp(distToLayer * 0.1, 0.0, 1.0);
+  // sqrt3(1 - |EdotL|) with the pack's sqrt3(x) = 1 - (1 - x)^8.
+  cloudSample *= 1.0 - pow(abs(uSunDir.x), 8.0);
+  return 1.0 - 0.85 * cloudSample;
 }
 
 /**
@@ -328,6 +353,7 @@ void main() {
     vec3 n = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
     float ndl = max(dot(n, uSunDir), 0.0);
     if (uDebug == 12) { fragColor = vec4(n * 0.5 + 0.5, 1.0); return; }
+    if (uDebug == 15) { fragColor = vec4(vec3(getCloudShadow(vWorldPos)), 1.0); return; }
     if (uDebug == 13) { fragColor = vec4(vec3(ndl), 1.0); return; }
     if (ndl > 0.0) {
       float lit = sampleShadow(uShadowMap, uLightViewProj, vWorldPos, n, ndl, uShadowTexel);
@@ -338,6 +364,8 @@ void main() {
         float farLit = sampleShadow(uShadowMap1, uLightViewProj1, vWorldPos, n, ndl, uShadowTexel);
         lit = mix(lit, farLit, smoothstep(uCascadeSplit * 0.85, uCascadeSplit, dist));
       }
+      // CLOUD_SHADOWS: cloud cover between the fragment and the sun dims the direct term only.
+      lit *= getCloudShadow(vWorldPos);
       if (uDebug == 11) { fragColor = vec4(vec3(lit), 1.0); return; }
       // deep shade / caves keep the lightmap value only, like the vanilla direct term.
       // vLight.x is the SKY light (vLight = (sky, block)); the lightmap sample uses vLight.yx.

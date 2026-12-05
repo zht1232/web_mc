@@ -212,6 +212,10 @@ export class LevelRenderer {
   waveTimeOverride: number | null = null;
   /** SKY_EFFECT_REFLECTION_TRANSLUCENT probe/quality hook (high/ultra only). */
   skyReflectionEffects = true;
+  /** CLOUD_SHADOWS: cloud cover dims the direct sun term on terrain (A/B probe hook). */
+  cloudShadowsEnabled = true;
+  /** Wind clock shared with the volumetric-cloud pass (CloudParams.windTime). */
+  cloudShadowWind: number | null = null;
   debugMode = 0;
   private readonly regionStates = new Uint16Array(5832);
   private readonly regionSky = new Uint8Array(5832);
@@ -1210,6 +1214,10 @@ export class LevelRenderer {
     this.terrain.set2i('uWaterLayers', waves ? waterStill : -1, waves ? waterFlow : -1);
     this.terrain.set1f('uWaveTime', this.waveTimeOverride ?? performance.now() / 1000);
     this.terrain.set1f('uSwayTime', this.swayEnabled ? performance.now() / 1000 : 0);
+    // Cloud shadows sample the same deck/coverage field the volumetric-cloud pass traces.
+    this.terrain.set1f('uCloudAltitude', 192.33);
+    this.terrain.set1f('uCloudWind', this.cloudShadowWind ?? performance.now() / 1000);
+    this.terrain.set1i('uCloudShadows', this.cloudShadowsEnabled ? 1 : 0);
     // Direct sun / moon term is only enabled when a shadow map was rendered this frame; with
     // uUseShadows = 0 the fragment shader keeps the exact vanilla lightmap result.
     this.terrain.set1i('uUseShadows', this.shadowsActive ? 1 : 0);
@@ -1297,6 +1305,10 @@ export class LevelRenderer {
     this.terrain.set2i('uWaterLayers', waves ? waterStill : -1, waves ? waterFlow : -1);
     this.terrain.set1f('uWaveTime', this.waveTimeOverride ?? performance.now() / 1000);
     this.terrain.set1f('uSwayTime', this.swayEnabled ? performance.now() / 1000 : 0);
+    // Cloud shadows sample the same deck/coverage field the volumetric-cloud pass traces.
+    this.terrain.set1f('uCloudAltitude', 192.33);
+    this.terrain.set1f('uCloudWind', this.cloudShadowWind ?? performance.now() / 1000);
+    this.terrain.set1i('uCloudShadows', this.cloudShadowsEnabled ? 1 : 0);
     // Complementary Reimagined sky constants (ComplementSky.ts): the water reflection evaluates
     // the pack's GetSky() for rays the depth buffer cannot resolve.
     setComplementSkyUniforms(this.terrain, skyUniforms);

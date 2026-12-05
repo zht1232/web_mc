@@ -369,6 +369,24 @@ export function spawnCriticalHit(x: number, y: number, z: number, count = 10): n
   return made;
 }
 
+/** Ender pearl / enderman teleport: a burst of PortalParticle at the given point. */
+export function spawnPortal(x: number, y: number, z: number, count = 24): number {
+  const e = ParticleEngine.get();
+  const rng = e.random;
+  let made = 0;
+  for (let i = 0; i < count; i++) {
+    const ok = e.add({
+      type: ParticleType.PORTAL,
+      x: x + spread(rng, 0.5), y: y + spread(rng, 0.6), z: z + spread(rng, 0.5),
+      vx: spread(rng, 0.3), vy: spread(rng, 0.3), vz: spread(rng, 0.3),
+      size: 0.1 + rng.nextFloat() * 0.1,
+      lifetime: 16,
+    });
+    if (ok >= 0) made++;
+  }
+  return made;
+}
+
 /** Player.attack sweeping hit: one SweepAttackParticle in front of the attacker. */
 export function spawnSweepAttack(x: number, y: number, z: number, yawDeg: number): number {
   const e = ParticleEngine.get();

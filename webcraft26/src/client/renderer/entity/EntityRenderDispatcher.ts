@@ -179,9 +179,10 @@ export class EntityRenderDispatcher {
     this.renderers.set('tnt', new TntRenderer());
     this.renderers.set('fishing_bobber', new FishingBobberRenderer());
     this.renderers.set('egg', new ThrownEggRenderer());
-    // ThrownItemRenderer: splash/lingering potions draw their item sprite while in flight.
+    // ThrownItemRenderer: splash/lingering potions and ender pearls draw their item sprite.
     this.renderers.set('splash_potion', this.itemEntityRenderer);
     this.renderers.set('lingering_potion', this.itemEntityRenderer);
+    this.renderers.set('ender_pearl', this.itemEntityRenderer);
 
     // kick off texture loading; render() simply skips textures not ready yet
     void this.init(base).catch(() => { /* headless / missing assets are non-fatal */ });

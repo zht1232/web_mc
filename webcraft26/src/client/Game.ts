@@ -35,6 +35,7 @@ import { Arrow } from '../vanilla/world/entity/projectile/Arrow.js';
 import { FishingBobber } from '../vanilla/world/entity/projectile/FishingBobber.js';
 import { ThrownEgg } from '../vanilla/world/entity/projectile/ThrownEgg.js';
 import { ThrownPotion } from '../vanilla/world/entity/projectile/ThrownPotion.js';
+import { EnderPearl } from '../vanilla/world/entity/projectile/EnderPearl.js';
 import { AreaEffectCloud } from '../vanilla/world/entity/AreaEffectCloud.js';
 import { RedstoneSystem } from '../vanilla/world/redstone/RedstoneSystem.js';
 import type { Entity, Targetable } from '../vanilla/world/entity/Entity.js';
@@ -90,7 +91,7 @@ import { WeatherRenderer } from './renderer/environment/WeatherRenderer.js';
 import type { LevelLike } from './renderer/environment/EnvCommon.js';
 import {
   ParticleEngine, spawnBlockBreakParticles, spawnCriticalHit, spawnExplosion, spawnHearts,
-  spawnPotionCloudParticles, spawnSweepAttack,
+  spawnPortal, spawnPotionCloudParticles, spawnSweepAttack,
 } from './particle/ParticleEngine.js';
 import { AmbientParticles } from './particle/AmbientParticles.js';
 import { SoundEngine, type SoundCategory } from './audio/SoundEngine.js';
@@ -4339,7 +4340,8 @@ export class Game {
     if (!item) return false;
     const n = item.name;
     if (n === 'bow' || n === 'fishing_rod' || n === 'egg' || n === 'potion'
-      || n === 'splash_potion' || n === 'lingering_potion' || n === 'bucket'
+      || n === 'splash_potion' || n === 'lingering_potion' || n === 'ender_pearl'
+      || n === 'bucket'
       || n === 'water_bucket' || n === 'lava_bucket' || n === 'glass_bottle'
       || n === 'flint_and_steel' || n === 'minecart' || n === 'chest_minecart'
       || n === 'shield') return true;
@@ -4453,6 +4455,11 @@ export class Game {
     // ThrownPotion: splash / lingering potions break on impact.
     if (held.item?.name === 'splash_potion' || held.item?.name === 'lingering_potion') {
       this.throwPotion(held);
+      return;
+    }
+    // EnderpearlItem.use: throw the pearl, 1 s item cooldown (Player.getCooldowns).
+    if (held.item?.name === 'ender_pearl') {
+      if (!this.survival.cooldowns.isOnCooldown(held)) this.throwEnderPearl(held);
       return;
     }
     const food = held.item?.food;
@@ -4790,6 +4797,49 @@ export class Game {
     this.stats.award('used', held.item?.name ?? 'splash_potion');
     if (this.options.gamemode !== 'creative') this.survival.inventory.removeFromSelected(false);
     this.useCooldown = 10;
+  }
+
+  /** EnderpearlItem.use: throw a ThrownEnderpearl at 1.5 blocks/tick. */
+  private throwEnderPearl(held: ItemStack): void {
+    const dir = this.lookVector();
+    const eye = this.cameraEye();
+    const pearl = new EnderPearl(
+      this.level,
+      eye.x + dir.x * 0.3,
+      eye.y - 0.1,
+      eye.z + dir.z * 0.3,
+    );
+    pearl.owner = this.entityManager.getPlayerTarget();
+    pearl.item = held.copy();
+    pearl.onImpact = (x, y, z) => this.teleportFromEnderPearl(x, y, z);
+    // ThrowableProjectile.shootFromRotation(player, xRot, yRot, 0, 1.5, 1).
+    pearl.shoot(dir.x * 1.5, dir.y * 1.5, dir.z * 1.5);
+    this.entityManager.spawnEntity(pearl);
+    this.player.swingHand();
+    this.stats.award('used', 'ender_pearl');
+    // EnderpearlItem.use: 1 second (20 tick) cooldown on the item group.
+    this.survival.cooldowns.addCooldown(held, 20);
+    if (this.options.gamemode !== 'creative') this.survival.inventory.removeFromSelected(false);
+    this.useCooldown = 10;
+  }
+
+  /**
+   * ThrownEnderpearl.onHit: teleport the owner to the impact point, spawn portal
+   * particles at both ends and apply 5 damage of the ender-pearl source.
+   */
+  private teleportFromEnderPearl(x: number, y: number, z: number): void {
+    const p = this.player;
+    spawnPortal(p.pos.x, p.pos.y + 1, p.pos.z, 24);
+    spawnPortal(x, y + 1, z, 24);
+    const ty = y + 0.01;
+    p.pos = new Vec3(x, ty, z);
+    p.prevPos = new Vec3(x, ty, z);
+    p.vel = new Vec3(0, 0, 0);
+    p.fallDistance = 0;
+    p.onGround = false;
+    this.sounds.play('entity.enderman.teleport', x, y + 1, z, 1, 1);
+    if (this.options.gamemode !== 'creative') this.survival.damage(5, 'ender_pearl');
+    this.hudValid = false;
   }
 
   /**

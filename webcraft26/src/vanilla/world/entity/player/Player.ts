@@ -61,6 +61,8 @@ export class Player {
   /** MobEffects.SLOW_FALLING: clamp descent and ignore fall distance. */
   slowFalling = false;
   inWater = false;
+  /** LivingEntity.onClimbable(): touching a ladder/vine/scaffolding block. */
+  climbing = false;
   /** accumulates fall distance for damage */
   fallDistance = 0;
   width = PLAYER_WIDTH;
@@ -127,6 +129,7 @@ export class Player {
 
     const waterDepth = getWaterDepth(level, this.boundingBox());
     this.inWater = waterDepth > 0;
+    this.climbing = this.detectClimbing(level);
     const waterTravel = this.inWater && !this.flying;
     this.sneaking = input.sneak && !this.flying && !this.inWater;
     if (input.sprint && (input.forward > 0 || this.flying)) this.sprinting = true;
@@ -197,6 +200,17 @@ export class Player {
       }
     }
 
+    // LivingEntity.handleOnClimbable: clamp drift to 0.15 and let the input drive the
+    // vertical speed (jump/forward up, back down, sneak holds). An idle player stays put.
+    if (this.climbing && !this.flying && !waterTravel) {
+      vx = Math.max(-0.15, Math.min(0.15, vx));
+      vz = Math.max(-0.15, Math.min(0.15, vz));
+      if (input.sneak) vy = 0;
+      else if (input.jump || input.forward > 0.1) vy = 0.2;
+      else if (input.forward < -0.1) vy = -0.15;
+      else vy = 0;
+    }
+
     this.vel = new Vec3(vx, vy, vz);
 
     const before = this.pos.y;
@@ -216,7 +230,7 @@ export class Player {
 
     this.inWater = getWaterDepth(level, this.boundingBox()) > 0;
     const movedY = this.pos.y - before;
-    if (this.flying || waterTravel || this.inWater || this.onGround) {
+    if (this.flying || waterTravel || this.inWater || this.onGround || this.climbing) {
       this.fallDistance = 0;
     } else if (this.slowFalling) {
       this.fallDistance = 0;
@@ -235,6 +249,17 @@ export class Player {
       this.swing = Math.max(0, this.swing - 1);
       this.swingProgress = 1 - this.swing / 6;
     }
+  }
+
+  /** LivingEntity.onClimbable(): any climbable block inside the player's lower body/eye. */
+  private detectClimbing(level: ClientLevel): boolean {
+    const x = Math.floor(this.pos.x);
+    const z = Math.floor(this.pos.z);
+    for (const dy of [0.1, 0.9, 1.5]) {
+      const state = level.getBlockState(x, Math.floor(this.pos.y + dy), z);
+      if (state && CLIMBABLE_BLOCKS.has(level.mc.blockOf(state).name)) return true;
+    }
+    return false;
   }
 
   /** Vanilla Entity.move: per axis sweep against block collision shapes. */
@@ -384,6 +409,14 @@ export function collectCollisionBoxes(level: ClientLevel, area: AABB): AABB[] {
   }
   return out;
 }
+
+/** BlockTags.CLIMBABLE in 26.2 (ladders, vines, scaffolding and the vine variants). */
+const CLIMBABLE_BLOCKS = new Set([
+  'ladder', 'vine', 'scaffolding',
+  'cave_vines', 'cave_vines_plant',
+  'twisting_vines', 'twisting_vines_plant',
+  'weeping_vines', 'weeping_vines_plant',
+]);
 
 function waterHeightAt(level: ClientLevel, x: number, y: number, z: number): number {
   const mc = level.mc;

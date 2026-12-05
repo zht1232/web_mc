@@ -72,6 +72,7 @@ node scripts/test-mob-equipment.mjs           # 怪物装备与稀有掉落：�
 node scripts/test-explosion.mjs               # 爆炸：射线弹坑/抗性/掉落衰减/TNT 归属/遮挡暴露 10 项
 node scripts/test-combat.mjs                   # 近战/弓：蓄力曲线/材质伤害/战斗附魔/暴击/横扫/耐久/箭附魔 36 项
 node scripts/test-shield-offhand.mjs          # 盾牌+副手：F 交换/正面挡伤/耐久/斧破盾/第一人称左手 19 项
+node scripts/test-ladder-pearl.mjs            # 攀爬+末影珍珠：上/下/悬停/静止、传送/伤害/冷却 12 项
 node scripts/test-icons.mjs                   # 物品图标
 node scripts/test-taa.mjs                     # TAA
 npx tsx scripts/test-mesher.mts               # 区块网格 64 项
@@ -167,6 +168,7 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 | 剪刀（羊） | ✅ | 见「实体」；其他剪刀用途（树叶、藤蔓）未接 |
 | 植物支撑 | ✅ | 2026-11-28：方块变化后按 `BlockState.canSurvive` 重新校验邻居，失去支撑的短草/高草/甘蔗/火把/门等会掉落并连锁移除（甘蔗支撑含 substrate + 相邻水/冰规则） |
 | 弓/箭（玩家） | ✅ | 蓄力/释放、箭消耗与弓耐久、命中 mob（含 owner 过滤）；2026-12-05：力量（+0.5+0.5×级）/冲击（击退）/火矢（点燃 100 tick）附魔生效 |
+| 攀爬 / 末影珍珠 | ✅ | 2026-12-05：梯子/藤蔓/脚手架按 `BlockTags.CLIMBABLE` 检测，前进或跳跃 0.2 格/tick 上爬、后退下降、潜行悬停、静止不下滑、水平漂移钳制 0.15；末影珍珠投掷（1.5 速度）命中后传送 + 5 点 `ender_pearl` 伤害 + 两端 PORTAL 粒子 + `entity.enderman.teleport`，消耗物品并 20 tick 冷却。`test-ladder-pearl` 12 项 |
 | 盾牌 / 副手 | ✅ | 2026-12-05：右键举盾（主/副手，主手方块或食物/弓优先），正面 180° 内伤害全免、耗 1 耐久、`item.shield.block`/`item.shield.break`，斧击禁用 100 tick；F 键交换主副手（生存+创造）；第一人称左手镜像臂 + 副手物品独立 equip 动画，盾用独立 2D 贴图渲染（HUD 图标仍受贴图集缺失影响）。`test-shield-offhand` 19 项 |
 | 近战战斗 | ✅ | 2026-12-05：原版 1.9+ 攻击蓄力（`Player.attackStrengthTicker`，伤害 ×`0.2+0.8×charge²`，剑 12.5 tick、斧 20–25、镐 16.7、锹 20、三叉戟 18.2、锤 33）、准星蓄力条；逐材质伤害表（木剑 4→下界合金 8、斧 7→10、三叉戟 9、锤 6）；锋利/亡灵杀手/节肢杀手/击退/火焰附加/横扫之刃全部生效；下落暴击 ×1.5 + 暴击粒子/音效；剑横扫（1 + 横扫之刃比例×伤害）+ sweep 粒子/音效；命中耗 1 耐久（耐久附魔概率免耗）。`test-combat` 36 项 |
 | 桶 / 打火石 / TNT | ✅ | 水/岩浆桶放置与装取、点火；TNT 点燃/引信/连锁；2026-11-28 起爆炸改用 `ServerExplosion` 的 1352 条边界射线（按方块爆炸抗性逐 0.3 步衰减，泥土弹坑远大于石头）、`ApplyExplosionDecay` 默认掉落衰减（每件物品 1/半径 概率保留）、`getSeenPercent` 16³ AABB 采样遮挡（墙后伤害/击退降至 1）与 `PrimedTnt` owner（玩家点燃的 TNT 把击杀/稀有掉落记给玩家）；红石信号点燃已接 |

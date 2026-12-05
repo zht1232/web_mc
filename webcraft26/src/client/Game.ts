@@ -379,6 +379,11 @@ export class Game {
   private useCooldown = 0;
   private bowCharging = false;
   private bowCharge = 0;
+  /** Right mouse held: Player.isUsingItem / shield raise state. */
+  private rightMouseDown = false;
+  private shieldBlocking = false;
+  /** Player.getCooldowns(): shield disabled by an axe hit for 100 ticks (5 s). */
+  private shieldDisableTicks = 0;
   /** left button held: survival mining advances while this is true */
   private mining = false;
   /** walkDist of the last footstep sound */
@@ -758,6 +763,8 @@ export class Game {
     const pt = this.entityManager.getPlayerTarget();
     if (pt) pt.onHurt = (amount, attacker) => {
       this.wakeUp(false);
+      // LivingEntity.hurt: a raised shield cancels damage arriving from the front.
+      if (this.tryBlockDamage(attacker)) return;
       this.survival.damage(amount, attacker ? attacker.getTypeName() : 'mob');
       this.stats.award('custom', 'damage_taken', Math.round(amount * 10));
       // LivingEntity.hurt knockback: push the player away from the attacker,
@@ -2277,9 +2284,8 @@ export class Game {
         const n = Number(e.code.slice(5));
         if (n >= 1 && n <= 9) { this.selectedSlot = n - 1; this.showItemName(); }
       }
-      if (e.code === 'KeyF' && this.options.gamemode === 'creative') {
-        this.player.flying = !this.player.flying;
-      }
+      // F swaps the main-hand slot with the off hand (Player.f_key / Inventory.swap).
+      if (e.code === 'KeyF' && !e.repeat) this.swapHands();
       if (e.code === 'Space' && !e.repeat) {
         const now = performance.now();
         if (now - this.lastJumpPress < 280 && this.options.gamemode === 'creative') {
@@ -2302,6 +2308,10 @@ export class Game {
       this.keys.clear();
       this.sprintTap = false;
       this.mining = false;
+      this.rightMouseDown = false;
+      this.shieldBlocking = false;
+      this.bowCharging = false;
+      this.bowCharge = 0;
       this.screens.setModifiers(0);
       this.screens.onMouse(0, 0, -1, 'cancel', 0, 0);
     });
@@ -2320,14 +2330,18 @@ export class Game {
         return;
       }
       if (e.button === 0) { this.mining = true; this.attack(); }
-      if (e.button === 2) this.useItem();
+      if (e.button === 2) this.onRightClickDown();
       // Bow release is handled in pointerup (hold to charge).
       if (e.button === 1) this.pickBlock();
     });
     document.addEventListener('pointerup', (e) => {
       if (!e.isPrimary) return;
       if (e.button === 0) this.mining = false;
-      if (e.button === 2 && !this.screens.current) this.releaseBow();
+      if (e.button === 2) {
+        this.rightMouseDown = false;
+        this.shieldBlocking = false;
+        if (!this.screens.current) this.releaseBow();
+      }
       if (this.screens.current) {
         this.screens.onMouse(e.clientX, e.clientY, e.button, 'up', 0, modifiers(e));
         // A button may have closed the menu: take the pointer back while we still have activation.
@@ -4296,6 +4310,114 @@ export class Game {
   }
 
   /**
+   * Right mouse down. Vanilla raises a shield first (Player.isUsingItem) and only falls
+   * through to the held item's use action when no shield is available.
+   */
+  private onRightClickDown(): void {
+    this.rightMouseDown = true;
+    if (this.tryBlockWithShield()) return;
+    this.useItem();
+  }
+
+  /** The shield stack currently worn (main hand takes priority over the off hand). */
+  private shieldStack(): ItemStack | null {
+    const main = this.survival.getSelectedStack();
+    if (main.item?.name === 'shield') return main;
+    const off = this.survival.inventory.getItem(SLOT_OFFHAND);
+    if (off.item?.name === 'shield') return off;
+    return null;
+  }
+
+  /** Player.isBlocking(): a shield is raised and has not been disabled by an axe. */
+  isShieldBlocking(): boolean {
+    return this.shieldBlocking && this.shieldDisableTicks <= 0 && this.shieldStack() !== null;
+  }
+
+  /** True when the main hand consumes right click itself (it then beats an off-hand shield). */
+  private mainHandHasUseAction(stack: ItemStack): boolean {
+    const item = stack.item;
+    if (!item) return false;
+    const n = item.name;
+    if (n === 'bow' || n === 'fishing_rod' || n === 'egg' || n === 'potion'
+      || n === 'splash_potion' || n === 'lingering_potion' || n === 'bucket'
+      || n === 'water_bucket' || n === 'lava_bucket' || n === 'glass_bottle'
+      || n === 'flint_and_steel' || n === 'minecart' || n === 'chest_minecart'
+      || n === 'shield') return true;
+    if (item.food || item.block) return true;
+    return this.spawnEggType(n) !== null || this.isBoatItem(n);
+  }
+
+  /** Starts raising the shield; returns false when the main-hand item should be used instead. */
+  tryBlockWithShield(): boolean {
+    const shield = this.shieldStack();
+    if (!shield || this.shieldDisableTicks > 0) return false;
+    const main = this.survival.getSelectedStack();
+    if (main.item?.name !== 'shield' && this.mainHandHasUseAction(main)) return false;
+    this.shieldBlocking = true;
+    this.bowCharging = false;
+    this.bowCharge = 0;
+    return true;
+  }
+
+  /**
+   * LivingEntity.isDamageSourceBlocked: only damage whose source is in front (within 90
+   * degrees of the look vector) is blocked. A blocked hit costs one shield durability and
+   * an axe-wielding attacker disables the shield for 100 ticks (Player.disableShield).
+   */
+  private tryBlockDamage(attacker: Targetable | null): boolean {
+    if (!attacker || !this.isShieldBlocking()) return false;
+    const dx = attacker.getX() - this.player.pos.x;
+    const dz = attacker.getZ() - this.player.pos.z;
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-6) return false;
+    const yaw = (this.player.yaw * Math.PI) / 180;
+    const facing = (dx / len) * Math.sin(yaw) + (dz / len) * Math.cos(yaw);
+    if (facing <= 0) return false;
+
+    const shield = this.shieldStack();
+    if (!shield) return false;
+    if (this.options.gamemode !== 'creative') shield.hurtAndBreak(1);
+    const y = this.player.pos.y + this.player.eyeHeight * 0.6;
+    this.sounds.play('item.shield.block', this.player.pos.x, y, this.player.pos.z, 1, 1);
+    spawnCriticalHit(this.player.pos.x, y, this.player.pos.z, 4);
+    // Mob equipment is the render-side { id, count } record, not a live ItemStack.
+    const weaponId = attacker instanceof LivingEntity
+      ? (attacker.getMainHandItem()?.id ?? '')
+      : '';
+    if (weaponId.endsWith('_axe')) this.disableShield();
+    if (shield.isEmpty()) {
+      this.shieldBlocking = false;
+      this.sounds.play('item.shield.break', this.player.pos.x, y, this.player.pos.z, 1, 1);
+    }
+    return true;
+  }
+
+  /** Player.disableShield: an axe hit puts the shield on a 100-tick (5 s) cooldown. */
+  disableShield(): void {
+    if (this.shieldDisableTicks <= 0) {
+      this.sounds.play('item.shield.break', this.player.pos.x, this.player.pos.y + 1, this.player.pos.z, 1, 1);
+    }
+    this.shieldDisableTicks = 100;
+    this.shieldBlocking = false;
+  }
+
+  /** F key: swap the selected hotbar slot with the off hand (Inventory.swap). */
+  swapHands(): void {
+    const inv = this.survival.inventory;
+    const slot = inv.getSelectedSlot();
+    const main = inv.getItem(slot);
+    inv.setItem(slot, inv.getItem(SLOT_OFFHAND));
+    inv.setItem(SLOT_OFFHAND, main);
+    // The use action belongs to the old stack; drop it like Player.stopUsingItem.
+    this.bowCharging = false;
+    this.bowCharge = 0;
+    this.shieldBlocking = false;
+    this.useCooldown = 4;
+    this.showItemName();
+    this.hudValid = false;
+  }
+
+  /**
    * Right-click placement (vanilla PlayerGameMode.useItemOn -> BlockItem.place).
    * The rule table itself lives in interaction/Placement.ts (port of BlockItem.place +
    * Block.getStateForPlacement + BlockState.canSurvive); this method only builds the
@@ -5657,6 +5779,12 @@ export class Game {
 
     if (this.attackCooldown > 0) this.attackCooldown--;
     if (this.useCooldown > 0) this.useCooldown--;
+    if (this.shieldDisableTicks > 0) this.shieldDisableTicks--;
+    // Releasing the mouse, swapping the shield away or the axe cooldown ends the block pose.
+    if (this.shieldBlocking
+      && (!this.rightMouseDown || this.shieldDisableTicks > 0 || !this.shieldStack())) {
+      this.shieldBlocking = false;
+    }
     // Player.tick: attack strength recharges every tick, independent of the click rate.
     this.player.tickAttackStrength();
     if (this.bowCharging) {
@@ -6207,7 +6335,13 @@ export class Game {
     // TAA therefore treats the hand as disoccluded (always current frame) and never ghosts it.
     this.renderer.captureDepthForPost();
     if (this.screens.current === null) {
-      this.handRenderer.render(partial, camera, this.player, this.level, this.survival);
+      // ItemInHandRenderer: the raised shield is drawn in the hand that holds it.
+      const blockingHand: 0 | 1 | null = this.isShieldBlocking()
+        ? (this.survival.getSelectedStack().item?.name === 'shield' ? 0 : 1)
+        : null;
+      this.handRenderer.render(
+        partial, camera, this.player, this.level, this.survival, blockingHand,
+      );
     }
 
     // Resolve the HDR frame (SSAO + TAA -> bloom -> tonemap -> FXAA) into the default framebuffer.

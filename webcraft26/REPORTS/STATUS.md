@@ -71,6 +71,7 @@ node scripts/test-video-toggles.mjs           # TAA/动态分辨率/植被摆动
 node scripts/test-mob-equipment.mjs           # 怪物装备与稀有掉落：护甲分布/武器/骷髅头/铜锭 13 项
 node scripts/test-explosion.mjs               # 爆炸：射线弹坑/抗性/掉落衰减/TNT 归属/遮挡暴露 10 项
 node scripts/test-combat.mjs                   # 近战/弓：蓄力曲线/材质伤害/战斗附魔/暴击/横扫/耐久/箭附魔 36 项
+node scripts/test-shield-offhand.mjs          # 盾牌+副手：F 交换/正面挡伤/耐久/斧破盾/第一人称左手 19 项
 node scripts/test-icons.mjs                   # 物品图标
 node scripts/test-taa.mjs                     # TAA
 npx tsx scripts/test-mesher.mts               # 区块网格 64 项
@@ -111,7 +112,7 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 | 水面 | ✅ | 2026-11-28：按 Complementary Reimagined r5.9.3 源码移植——30 步 SSR（6 次细化、边界/亮度衰减）、GetSky 天空反射（三段渐变+日落带+太阳眩光）、GGX 高光、深度差水雾与 Fresnel⁴ alpha；high/ultra 追加星空与云层反射（SKY_EFFECT_REFLECTION_TRANSLUCENT）；默认档平面镜面水。未含折射/焦散 |
 | 体积光（god rays） | ✅ | 2026-11-28：按 `lib/atmospherics/volumetricLight/volumetricLight.glsl` 移植——半分辨率 10 near + 1 far 采样、fogCurve 0.9/distribution 2.0、双级联阴影遮蔽、COMPOSITE1 的 lightColor 与 Step1/Step5 系数；medium/high/ultra 启用，`test-volumetric-light` 6/6 |
 | 体积云 | ✅ | 2026-11-28：按 `lib/atmospherics/clouds/reimaginedClouds.glsl`（CLOUD_STYLE 1 / CLOUD_QUALITY 2）移植——192±4.2 云层 slab 半分辨率射线行进（最多 48 步）、GetRoundedCloudCoord 等值面、双采样朝阳着色、地形深度遮挡与级联阴影；覆盖率噪声场由 256² 可平铺 fBm 按 pack 纹理的 24% 二值分布生成（`TextureManager.cloudNoise`）。shader 云启用时跳过原版 26.2 体素云层，`test-volumetric-clouds` 5/5 |
-| 第一人称手/手持物 | ⚠️ | display transform 已按 JSON 移植；手持方块已按参考图对齐（见 P0 #2），扁平物品（剑/弓等）的尺寸仍待逐项对图 |
+| 第一人称手/手持物 | ⚠️ | display transform 已按 JSON 移植；手持方块已按参考图对齐（见 P0 #2），扁平物品（剑/弓等）的尺寸仍待逐项对图。2026-12-05：新增副手（左手镜像臂 + 物品/盾），主手空手时仍只画右手；盾牌用独立 2D 贴图 |
 | 粒子 | ⚠️ | 方块破碎/环境粒子已有；粒子表覆盖不完整。2026-11-28：方块破碎粒子按 `BlockTintSource.colorAsTerrainParticle` 上色——草/蕨/树叶用群系草色/叶色，草方块明确不上色（dirt 贴图），红石线按 power 上色；`test-player-motion` 实测草粒子 (0.33,0.79,0.25) |
 | 菜单/设置页帧率 | ✅ | 2026-11-21 修：菜单打开时不再绘制被立即擦掉的 HUD；菜单泥土背景改为一次缓存 + 单次 `drawImage`；HUD 改为脏标记重绘。1600x900@1.5 下暂停页 10→56 fps、视频设置 12→60 fps，`screens` 59.5→1.0 ms/帧 |
 | HUD 空转重绘 | ✅ | 同一份 HudState 不再每帧重画；静止时 0 次 `hud.render`（`test-hud-dirty`）。聊天/Toast/受伤/切槽/缩放会立即触发一次 |
@@ -166,6 +167,7 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 | 剪刀（羊） | ✅ | 见「实体」；其他剪刀用途（树叶、藤蔓）未接 |
 | 植物支撑 | ✅ | 2026-11-28：方块变化后按 `BlockState.canSurvive` 重新校验邻居，失去支撑的短草/高草/甘蔗/火把/门等会掉落并连锁移除（甘蔗支撑含 substrate + 相邻水/冰规则） |
 | 弓/箭（玩家） | ✅ | 蓄力/释放、箭消耗与弓耐久、命中 mob（含 owner 过滤）；2026-12-05：力量（+0.5+0.5×级）/冲击（击退）/火矢（点燃 100 tick）附魔生效 |
+| 盾牌 / 副手 | ✅ | 2026-12-05：右键举盾（主/副手，主手方块或食物/弓优先），正面 180° 内伤害全免、耗 1 耐久、`item.shield.block`/`item.shield.break`，斧击禁用 100 tick；F 键交换主副手（生存+创造）；第一人称左手镜像臂 + 副手物品独立 equip 动画，盾用独立 2D 贴图渲染（HUD 图标仍受贴图集缺失影响）。`test-shield-offhand` 19 项 |
 | 近战战斗 | ✅ | 2026-12-05：原版 1.9+ 攻击蓄力（`Player.attackStrengthTicker`，伤害 ×`0.2+0.8×charge²`，剑 12.5 tick、斧 20–25、镐 16.7、锹 20、三叉戟 18.2、锤 33）、准星蓄力条；逐材质伤害表（木剑 4→下界合金 8、斧 7→10、三叉戟 9、锤 6）；锋利/亡灵杀手/节肢杀手/击退/火焰附加/横扫之刃全部生效；下落暴击 ×1.5 + 暴击粒子/音效；剑横扫（1 + 横扫之刃比例×伤害）+ sweep 粒子/音效；命中耗 1 耐久（耐久附魔概率免耗）。`test-combat` 36 项 |
 | 桶 / 打火石 / TNT | ✅ | 水/岩浆桶放置与装取、点火；TNT 点燃/引信/连锁；2026-11-28 起爆炸改用 `ServerExplosion` 的 1352 条边界射线（按方块爆炸抗性逐 0.3 步衰减，泥土弹坑远大于石头）、`ApplyExplosionDecay` 默认掉落衰减（每件物品 1/半径 概率保留）、`getSeenPercent` 16³ AABB 采样遮挡（墙后伤害/击退降至 1）与 `PrimedTnt` owner（玩家点燃的 TNT 把击杀/稀有掉落记给玩家）；红石信号点燃已接 |
 | 钓鱼 | ✅ | 鱼竿抛竿/浮漂漂浮/5–25s 咬钩/收竿掉落（鱼 85%、垃圾 15%，海洋幸运才出宝藏）、1–6 XP、鱼竿耐久、`fish_caught` 统计 |
@@ -884,7 +886,7 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
   `test-double-chest` 11/11、`test-hopper` 15/15、`test-item-entity` 13/13、
   `test-mobs-render` 20/20、`test-mob-equipment` 13/13、`test-entities` 全过、
   `test-worldgen` 全过。
-- 未修（后续）：骷髅拉弓 20 tick 的可见蓄力动画/使用物品状态、副手物品（左手）。
+- 未修（后续）：骷髅拉弓 20 tick 的可见蓄力动画/使用物品状态；副手物品（左手）已于 2026-12-05 补上。
 
 ### 怪物装备与稀有掉落（2026-11-28）
 
@@ -903,7 +905,7 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
   头/胸/腿/靴分布与材质集合、1% 武器池、200 骷髅弓、120 凋灵骷髅石剑无甲、300 溺尸
   武器/鹦鹉螺壳、100 僵尸猪灵金剑/金矛；300 僵尸玩家击杀稀有掉落、100 环境死亡无稀有、
   300 凋灵骷髅头、200 溺尸铜锭）；`npx tsx scripts/test-entities.mts` 全过。
-- 剩余：副手物品（左手）渲染、附魔装备生成、僵尸增援/敲门、溺尸三叉戟投掷与鹦鹉螺坐骑。
+- 剩余：附魔装备生成、僵尸增援/敲门、溺尸三叉戟投掷与鹦鹉螺坐骑（副手左手渲染 2026-12-05 已补）。
 
 ### 爆炸模型重写（2026-11-28）
 

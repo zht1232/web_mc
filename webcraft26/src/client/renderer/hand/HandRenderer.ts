@@ -24,10 +24,12 @@ import {
   Mat4Stack, mat4, normalMatrix,
 } from './Mat4.js';
 import {
-  ARM_PIVOT_BLOCKS, RIGHT_ARM_Z_ROT_DEG, buildBlockMesh, buildFlatMesh, buildPlayerArmMesh,
+  ARM_PIVOT_BLOCKS, LEFT_ARM_PIVOT_BLOCKS, LEFT_ARM_Z_ROT_DEG, RIGHT_ARM_Z_ROT_DEG,
+  buildBlockMesh, buildFlatMesh, buildPlayerArmMesh, buildPlayerLeftArmMesh,
   type MeshData, type SpriteAlpha,
 } from './Mesh.js';
 import { HAND_FRAG, HAND_VERT } from './HandShaders.js';
+import { SLOT_OFFHAND } from '../../../vanilla/world/entity/player/Inventory.js';
 import type { MinecraftData } from '../../../vanilla/world/level/block/state/BlockState.js';
 import type { ModelSource } from '../model/ModelSource.js';
 import type { TextureManager } from '../TextureManager.js';
@@ -83,6 +85,7 @@ interface ItemEntry {
   kind: 'block' | 'flat' | 'special' | 'composite' | 'none';
   model?: number;
   modelLoc?: string;
+  special?: string;
   layers?: ItemLayer[];
   guiLight?: 'front' | 'side';
   parts?: ItemEntry[];
@@ -110,12 +113,22 @@ export function tintOfSource(src: { type: string; value?: number } | undefined):
 
 interface DisplayTransform { rotation: number[]; translation: number[]; scale: number[]; }
 
+/** ItemModel special renderers that a first-person flat sprite can stand in for. */
+const SPECIAL_TEXTURES: Record<string, string> = {
+  shield: 'entity/shield/shield_base',
+};
+
+/** First-person hands. 0 = main (right model arm), 1 = off (left model arm). */
+type Hand = 0 | 1;
+
 interface GpuMesh {
   vao: WebGLVertexArrayObject;
   vbo: WebGLBuffer;
   ibo: WebGLBuffer;
   count: number;
-  array: 'block' | 'item' | 'skin';
+  array: 'block' | 'item' | 'skin' | 'tex2d';
+  /** Standalone 2D texture for `array: 'tex2d'` (items not baked into the block/item atlas). */
+  tex?: WebGLTexture;
   /** multiplied into the texture colour (grass / foliage tinted items) */
   tint?: Rgb;
 }
@@ -136,6 +149,7 @@ export class HandRenderer {
   private readonly stack = new Mat4Stack();
 
   private armMesh: GpuMesh | null = null;
+  private leftArmMesh: GpuMesh | null = null;
   private itemModels: Record<string, ItemEntry> = {};
   private display = new Map<string, DisplayTransform>();
   private readonly itemCache = new Map<string, GpuItem | null>();
@@ -161,10 +175,14 @@ export class HandRenderer {
   private walkDist = 0;
   private oWalkDist = 0;
   private mainHandHeight = 0;
+  private offHandHeight = 0;
   private visibleItemId = '\u0000';
+  private visibleOffItemId = '\u0000';
 
   /** Screenshot harness: force the held item ("minecraft:iron_pickaxe", '' = empty hand). */
   debugHeldItem: string | undefined = undefined;
+  /** Screenshot harness: force the off-hand item (same format as debugHeldItem). */
+  debugOffhandItem: string | undefined = undefined;
   /** Screenshot harness: force attackAnim 0..1 (negative = use the live value). */
   debugAttack = -1;
 
@@ -194,6 +212,7 @@ export class HandRenderer {
     }
 
     this.armMesh = this.upload(buildPlayerArmMesh(), 'skin');
+    this.leftArmMesh = this.upload(buildPlayerLeftArmMesh(), 'skin');
 
     // Water overlay texture: ScreenEffectRenderer uses misc/underwater.png, wrapped (UV 0..4).
     const gl = this.gl;
@@ -268,8 +287,28 @@ export class HandRenderer {
     if (this.itemCache.has(key)) return this.itemCache.get(key) ?? null;
     if (this.pendingItems.has(key)) return null;
     const entry = this.itemModels[key];
-    if (!entry || entry.kind === 'none' || entry.kind === 'special' || entry.kind === 'composite') {
+    if (!entry || entry.kind === 'none' || entry.kind === 'composite') {
       this.itemCache.set(key, null);
+      return null;
+    }
+
+    if (entry.kind === 'special') {
+      // Only special renderers with a usable 16x16 base sprite (shield/banner/…) can be
+      // approximated by a hand mesh; the rest stay invisible rather than drawing garbage.
+      const texture = entry.special ? SPECIAL_TEXTURES[entry.special] : undefined;
+      if (!texture) {
+        this.itemCache.set(key, null);
+        return null;
+      }
+      this.pendingItems.add(key);
+      void this.buildSpecialItem(key, texture).then((gpu) => {
+        this.itemCache.set(key, gpu);
+        this.pendingItems.delete(key);
+      }).catch((err) => {
+        console.warn('[hand] special item mesh failed', key, err);
+        this.itemCache.set(key, null);
+        this.pendingItems.delete(key);
+      });
       return null;
     }
 
@@ -324,6 +363,42 @@ export class HandRenderer {
     return { parts };
   }
 
+  /**
+   * ShieldItem special renderer fallback. The shield base sprite is not part of the block/item
+   * texture arrays, so it is uploaded as a standalone 2D texture and drawn as a billboard quad
+   * (the vanilla shield model is a separate 3D mesh, but a quad keeps the same silhouette).
+   */
+  private async buildSpecialItem(key: string, texture: string): Promise<GpuItem> {
+    const tex = await this.specialTexture(texture);
+    if (!tex) throw new Error(`missing special texture ${texture}`);
+    const mesh = this.upload(buildFlatMesh(0, null), 'tex2d');
+    mesh.tex = tex;
+    return { parts: [mesh] };
+  }
+
+  private readonly specialTex = new Map<string, WebGLTexture>();
+
+  private async specialTexture(name: string): Promise<WebGLTexture | null> {
+    const cached = this.specialTex.get(name);
+    if (cached) return cached;
+    try {
+      const gl = this.gl;
+      const img = await this.textures.image(name);
+      const tex = gl.createTexture();
+      if (!tex) return null;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      this.specialTex.set(name, tex);
+      return tex;
+    } catch {
+      return null;
+    }
+  }
+
   private spriteAlphaOf(layer: ItemLayer): Promise<SpriteAlpha | null> {
     const cached = this.spriteAlpha.get(layer.texture);
     if (cached) return cached;
@@ -357,20 +432,21 @@ export class HandRenderer {
     const selected = survival.getSelectedStack();
     const nextId = selected.isEmpty() ? '' : selected.item?.namespacedId ?? '';
     if (this.debugHeldItem !== undefined) {
-      this.visibleItemId = this.debugHeldItem === '' ? '' : (this.debugHeldItem.includes(':') ? this.debugHeldItem : `minecraft:${this.debugHeldItem}`);
+      this.visibleItemId = this.debugId(this.debugHeldItem);
       this.mainHandHeight = 1;
     } else {
-      // ItemInHandRenderer.tick: target height 0 while the slot changed, otherwise 1; the pose
-      // height moves by at most 0.4/tick and the visible stack is swapped below 0.1.
-      if (nextId !== this.visibleItemId) {
-        this.mainHandHeight = Math.max(0, this.mainHandHeight - 0.4);
-        if (this.mainHandHeight < 0.1) {
-          this.visibleItemId = nextId;
-          this.mainHandHeight = 0;
-        }
-      } else {
-        this.mainHandHeight = Math.min(1, this.mainHandHeight + 0.4);
-      }
+      [this.visibleItemId, this.mainHandHeight] =
+        this.tickEquip(nextId, this.visibleItemId, this.mainHandHeight);
+    }
+    // ItemInHandRenderer also tracks an independent equip animation for the off hand.
+    const off = survival.inventory.getItem(SLOT_OFFHAND);
+    const nextOffId = off.isEmpty() ? '' : off.item?.namespacedId ?? '';
+    if (this.debugOffhandItem !== undefined) {
+      this.visibleOffItemId = this.debugId(this.debugOffhandItem);
+      this.offHandHeight = 1;
+    } else {
+      [this.visibleOffItemId, this.offHandHeight] =
+        this.tickEquip(nextOffId, this.visibleOffItemId, this.offHandHeight);
     }
 
     // AbstractClientPlayer.updateBob: tBob = min(0.1, horizontalSpeed) while on the ground.
@@ -389,6 +465,21 @@ export class HandRenderer {
     this.walkDist = player.walkDist;
   }
 
+  /** ItemInHandRenderer.tick equip animation: 0.4/tick, the stack swaps below 0.1. */
+  private tickEquip(nextId: string, visibleId: string, height: number): [string, number] {
+    if (nextId !== visibleId) {
+      height = Math.max(0, height - 0.4);
+      if (height < 0.1) { visibleId = nextId; height = 0; }
+    } else {
+      height = Math.min(1, height + 0.4);
+    }
+    return [visibleId, height];
+  }
+
+  private debugId(value: string): string {
+    return value === '' ? '' : (value.includes(':') ? value : `minecraft:${value}`);
+  }
+
   // ------------------------------------------------------------------ render
 
   /**
@@ -402,6 +493,8 @@ export class HandRenderer {
     player: Player,
     level: ClientLevel,
     survival: SurvivalState,
+    /** Hand holding a raised shield (0 = main, 1 = off, null = not blocking). */
+    blockingHand: Hand | null = null,
   ): void {
     if (!this.skinTex) return;
     const gl = this.gl;
@@ -448,17 +541,17 @@ export class HandRenderer {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
-    const holding = this.debugHeldItem !== undefined
-      ? (this.debugHeldItem === '' ? '' : (this.debugHeldItem.includes(':') ? this.debugHeldItem : `minecraft:${this.debugHeldItem}`))
+    // ItemInHandRenderer.submitHandsWithItems draws the main hand, then the off hand.
+    const mainHolding = this.debugHeldItem !== undefined
+      ? this.debugId(this.debugHeldItem)
       : this.visibleItemId;
-    const item = holding ? this.ensureItem(holding) : null;
-    this.currentItemLoc = holding ? (this.itemModels[holding]?.modelLoc ?? null) : null;
-
-    if (!holding) {
-      this.drawArm(attack);
-    } else if (item) {
-      this.drawItem(item, attack);
-    }
+    const offHolding = this.debugOffhandItem !== undefined
+      ? this.debugId(this.debugOffhandItem)
+      : this.visibleOffItemId;
+    // Main-hand item model location (tests / diagnostics read this like the old field).
+    this.currentItemLoc = mainHolding ? (this.itemModels[mainHolding]?.modelLoc ?? null) : null;
+    this.drawHand(0, mainHolding, attack, blockingHand === 0);
+    this.drawHand(1, offHolding, attack, blockingHand === 1);
 
     this.drawScreenEffects(player, level);
 
@@ -530,17 +623,37 @@ export class HandRenderer {
     return this.oAttack + f * partial;
   }
 
+  // -------------------------------------------------------------------- hands
+
+  /** Draws one hand (arm or held model) exactly like ItemInHandRenderer.renderArmWithItem. */
+  private drawHand(hand: Hand, holding: string, attack: number, raised: boolean): void {
+    if (!holding) {
+      // ItemInHandRenderer.renderArmWithItem draws the bare arm only for the main hand;
+      // an empty off hand contributes nothing.
+      if (hand === 0) this.drawArm(attack, hand);
+      return;
+    }
+    const item = this.ensureItem(holding);
+    if (!item) return;
+    if (raised) {
+      this.drawShieldRaised(item, hand);
+      return;
+    }
+    this.drawItem(item, attack, hand, this.itemModels[holding]?.modelLoc ?? null);
+  }
+
   // -------------------------------------------------------------------- arm
 
-  private drawArm(attack: number): void {
-    if (!this.armMesh) return;
+  private drawArm(attack: number, hand: Hand): void {
+    const mesh = hand === 0 ? this.armMesh : this.leftArmMesh;
+    if (!mesh) return;
     const gl = this.gl;
-    const invert = 1.0; // right hand
+    const invert = hand === 0 ? 1.0 : -1.0;
     const sqrtAttack = Math.sqrt(attack);
     const xSwingPosition = ARM_SWING_X_POS_SCALE * Math.sin(sqrtAttack * Math.PI);
     const ySwingPosition = ARM_SWING_Y_POS_SCALE * Math.sin(sqrtAttack * Math.PI * 2);
     const zSwingPosition = ARM_SWING_Z_POS_SCALE * Math.sin(attack * Math.PI);
-    const inverseArmHeight = 1.0 - this.mainHandHeight;
+    const inverseArmHeight = 1.0 - (hand === 0 ? this.mainHandHeight : this.offHandHeight);
 
     this.stack.push();
     this.stack.translate(
@@ -563,22 +676,24 @@ export class HandRenderer {
     this.stack.rotateY(invert * -135.0);
     this.stack.translate(invert * ARM_POSTROTATION_X_OFFSET, 0, 0);
 
-    // ModelPart.translateAndRotate of right_arm: pivot (-5,2,0)/16, rotationZYX(0.1,0,0).
-    this.stack.translate(ARM_PIVOT_BLOCKS[0], ARM_PIVOT_BLOCKS[1], ARM_PIVOT_BLOCKS[2]);
-    this.stack.rotateZ(ARM_ROT_Z);
+    // ModelPart.translateAndRotate: right_arm pivot (-5,2,0) zRot +0.1,
+    // left_arm pivot (5,2,0) zRot -0.1 (AvatarRenderer.renderHand).
+    const pivot = hand === 0 ? ARM_PIVOT_BLOCKS : LEFT_ARM_PIVOT_BLOCKS;
+    this.stack.translate(pivot[0], pivot[1], pivot[2]);
+    this.stack.rotateZ(hand === 0 ? ARM_ROT_Z : LEFT_ARM_Z_ROT_DEG);
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.skinTex);
-    this.drawGpu(this.armMesh, 0, 0.0, [1, 1, 1, 1]);
+    this.drawGpu(mesh, 0, 0.0, [1, 1, 1, 1]);
     this.stack.pop();
   }
 
   // -------------------------------------------------------------------- item
 
-  private drawItem(item: GpuItem, attack: number): void {
+  private drawItem(item: GpuItem, attack: number, hand: Hand, modelLoc: string | null): void {
     const gl = this.gl;
-    const invert = 1.0; // right hand
-    const inverseArmHeight = 1.0 - this.mainHandHeight;
+    const invert = hand === 0 ? 1.0 : -1.0;
+    const inverseArmHeight = 1.0 - (hand === 0 ? this.mainHandHeight : this.offHandHeight);
     const sqrtAttack = Math.sqrt(attack);
     const xSwingPosition = ITEM_SWING_X_POS_SCALE * Math.sin(sqrtAttack * Math.PI);
     const ySwingPosition = ITEM_SWING_Y_POS_SCALE * Math.sin(sqrtAttack * Math.PI * 2);
@@ -601,27 +716,63 @@ export class HandRenderer {
     this.stack.rotateY(invert * -ITEM_PRESWING_ROT_Y);
 
     // ItemStackRenderState.LayerRenderState.applyTransform: ItemTransform.apply + localTransform.
-    const t = this.display.get(this.currentItemLoc ?? '');
+    const t = this.display.get(modelLoc ?? '');
     this.stack.push();
     if (t) {
       this.stack.translate(t.translation[0] * 0.0625, t.translation[1] * 0.0625, t.translation[2] * 0.0625);
       this.stack.rotateXYZ(t.rotation[0], t.rotation[1], t.rotation[2]);
       this.stack.scale(t.scale[0], t.scale[1], t.scale[2]);
     }
+    // Special sprites (shield) have no baked hand display transform: shrink the billboard
+    // to hand size and drop it toward the lower corner instead of filling the view.
+    const special = item.parts.some((p) => p.array === 'tex2d');
+    if (special) {
+      this.stack.translate(invert * -0.06, -0.18, 0.06);
+      this.stack.scale(0.62, 0.62, 0.62);
+    }
     this.stack.translate(-0.5, -0.5, -0.5);
 
-    for (const part of item.parts) {
-      const atlas = part.array === 'block' ? this.textures.block.texture : this.textures.item.texture;
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlas);
-      this.drawGpu(part, 1, 0.1, part.tint ? [part.tint[0], part.tint[1], part.tint[2], 1] : [1, 1, 1, 1]);
-    }
+    for (const part of item.parts) this.drawPart(part);
     this.stack.pop();
     this.stack.pop();
   }
 
-  /** Item model location of the item currently in the hand (for the display transform lookup). */
-  private currentItemLoc: string | null = null;
+  /** Binds the atlas (mode 1) or a standalone sprite (mode 0) for one item part. */
+  private drawPart(part: GpuMesh): void {
+    const gl = this.gl;
+    const color = part.tint ? [part.tint[0], part.tint[1], part.tint[2], 1] : [1, 1, 1, 1];
+    if (part.array === 'tex2d' && part.tex) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, part.tex);
+      this.drawGpu(part, 0, 0.1, color);
+      return;
+    }
+    const atlas = part.array === 'block' ? this.textures.block.texture : this.textures.item.texture;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlas);
+    this.drawGpu(part, 1, 0.1, color);
+  }
+
+  /** Main-hand item model location of the last frame (display-transform lookup / diagnostics). */
+  currentItemLoc: string | null = null;
+
+  /**
+   * Shield blocking pose (ItemInHandRenderer renders the shield in front of the camera while
+   * the use key is held). The flat shield sprite is placed ahead of the eye, tilted inward
+   * toward the hand that holds it, and scaled close to the vanilla block-sized shield.
+   */
+  private drawShieldRaised(item: GpuItem, hand: Hand): void {
+    const invert = hand === 0 ? 1.0 : -1.0;
+    this.stack.push();
+    this.stack.translate(invert * 0.08, -0.24, -0.70);
+    this.stack.rotateY(invert * -8.0);
+    this.stack.rotateZ(invert * -6.0);
+    this.stack.rotateX(-8.0);
+    this.stack.scale(0.92, 0.92, 0.92);
+    this.stack.translate(-0.5, -0.5, -0.5);
+    for (const part of item.parts) this.drawPart(part);
+    this.stack.pop();
+  }
 
   // ------------------------------------------------------------------ draws
 

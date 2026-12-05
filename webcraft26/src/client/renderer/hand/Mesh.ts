@@ -183,6 +183,28 @@ export function buildPlayerArmMesh(): MeshData {
 
 export const ARM_PIVOT_BLOCKS = [ARM_PIVOT.x / 16, ARM_PIVOT.y / 16, ARM_PIVOT.z / 16] as const;
 
+// ------------------------------------------------------------- Steve left arm
+
+/**
+ * PlayerModel#createBaseArm for the LEFT arm (wide/classic):
+ *   left_arm    CubeListBuilder.create().texOffs(32, 48).addBox(-1, -2, -2, 4, 12, 4)  PartPose.offset(5, 2, 0)
+ *   left_sleeve (wide) texOffs(48, 48).addBox(-1, -2, -2, 4, 12, 4, grow 0.25)      PartPose.ZERO
+ * AvatarRenderer#renderHand mirrors the arm transform for the off hand and sets zRot = -0.1 rad.
+ */
+const LEFT_ARM_PIVOT = { x: 5, y: 2, z: 0 };
+export const LEFT_ARM_Z_ROT_DEG = -0.1 * (180 / Math.PI);
+
+export function buildPlayerLeftArmMesh(): MeshData {
+  const mb = new MeshBuilder();
+  addCube(mb, { texOffsX: 32, texOffsY: 48, minX: -1, minY: -2, minZ: -2, width: 4, height: 12, depth: 4, grow: 0 }, 64, 0);
+  addCube(mb, { texOffsX: 48, texOffsY: 48, minX: -1, minY: -2, minZ: -2, width: 4, height: 12, depth: 4, grow: 0.25 }, 64, 0);
+  return mb.build();
+}
+
+export const LEFT_ARM_PIVOT_BLOCKS = [
+  LEFT_ARM_PIVOT.x / 16, LEFT_ARM_PIVOT.y / 16, LEFT_ARM_PIVOT.z / 16,
+] as const;
+
 // ---------------------------------------------------------------- baked block model
 
 /** Converts a ModelSource model (block space 0..1, texel UVs) into the hand vertex format. */

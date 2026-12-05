@@ -102,6 +102,11 @@ export interface HudState {
   tickCount: number;
   /** Active status effects, rendered top-down at the right edge (Hud.extractEffects). */
   effects?: HudEffect[];
+  /**
+   * Player.getAttackStrengthScale(0): 0..1. When present and < 1, the crosshair
+   * attack indicator (background + progress) is drawn under the crosshair.
+   */
+  attackStrength?: number;
 }
 
 /**
@@ -162,6 +167,8 @@ export const HUD_SPRITES = [
   `${HUD}/hotbar_offhand_left`,
   `${HUD}/hotbar_offhand_right`,
   `${HUD}/crosshair`,
+  `${HUD}/crosshair_attack_indicator_background`,
+  `${HUD}/crosshair_attack_indicator_progress`,
   `${HUD}/experience_bar_background`,
   `${HUD}/experience_bar_progress`,
   `${HUD}/effect_background`,
@@ -401,7 +408,7 @@ export class Hud {
     const H = Math.ceil(h);
 
     // Hud.extractRenderState 222: crosshair first, then hotbar/health/xp, then the item name overlay.
-    this.renderCrosshair(ctx, W, H);
+    this.renderCrosshair(ctx, W, H, state);
     this.renderHotbar(ctx, state, W, H, drawItem);
     const hurtable = state.gamemode !== 'creative'; // gameMode.canHurtPlayer()
     if (hurtable) {
@@ -448,18 +455,35 @@ export class Hud {
 
   // ---- crosshair ------------------------------------------------------------
   /** Hud.extractCrosshair 446: 15x15 sprite, INVERT blend (RenderPipelines.CROSSHAIR). */
-  private renderCrosshair(ctx: CanvasRenderingContext2D, W: number, H: number): void {
+  private renderCrosshair(
+    ctx: CanvasRenderingContext2D, W: number, H: number, state: HudState,
+  ): void {
     const sprite = this.textures.get(`${HUD}/crosshair`);
-    if (!sprite) return;
-    const x = Math.floor((W - 15) / 2);
-    const y = Math.floor((H - 15) / 2);
-    ctx.save();
-    // RenderPipelines.CROSSHAIR uses blend "invert": dst' = 1 - dst for the white glyphs.
-    // Canvas 'difference' with a white source is |255 - dst| = 255 - dst on [0,255].
-    ctx.globalCompositeOperation = 'difference';
-    ctx.globalAlpha = 1;
-    ctx.drawImage(sprite, 0, 0, sprite.width, sprite.height, x, y, 15, 15);
-    ctx.restore();
+    const cx = Math.floor(W / 2);
+    const cy = Math.floor(H / 2);
+    if (sprite) {
+      const x = Math.floor((W - 15) / 2);
+      const y = Math.floor((H - 15) / 2);
+      ctx.save();
+      // RenderPipelines.CROSSHAIR uses blend "invert": dst' = 1 - dst for the white glyphs.
+      // Canvas 'difference' with a white source is |255 - dst| = 255 - dst on [0,255].
+      ctx.globalCompositeOperation = 'difference';
+      ctx.globalAlpha = 1;
+      ctx.drawImage(sprite, 0, 0, sprite.width, sprite.height, x, y, 15, 15);
+      ctx.restore();
+    }
+
+    // AttackIndicatorStatus.CROSSHAIR: 16x4 background + progress bar 9 px below the
+    // crosshair centre while the attack cooldown is still filling (Hud.extractCrosshair).
+    const strength = state.attackStrength;
+    if (strength === undefined || strength >= 1) return;
+    const ix = cx - 8;
+    const iy = cy + 9;
+    const bg = this.textures.get(`${HUD}/crosshair_attack_indicator_background`);
+    const progress = this.textures.get(`${HUD}/crosshair_attack_indicator_progress`);
+    if (bg) ctx.drawImage(bg, ix, iy, 16, 4);
+    const fill = Math.max(0, Math.min(16, Math.floor(strength * 16)));
+    if (progress && fill > 0) ctx.drawImage(progress, 0, 0, fill, 4, ix, iy, fill, 4);
   }
 
   // ---- hotbar ---------------------------------------------------------------

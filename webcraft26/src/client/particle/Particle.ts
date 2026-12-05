@@ -27,9 +27,10 @@ export enum ParticleType {
   SNOWFLAKE,
   DRIP,
   CAMPFIRE_SMOKE,
+  SWEEP_ATTACK,
 }
 
-export const PARTICLE_TYPE_COUNT = 20;
+export const PARTICLE_TYPE_COUNT = 21;
 
 export interface ParticleTypeInfo {
   name: string;
@@ -75,6 +76,9 @@ export const PARTICLE_TYPES: readonly ParticleTypeInfo[] = [
   // a 16x16 PIXEL puff that rises slowly for 60+ ticks. The generic 8x8 "large_smoke" sprites
   // (one lit texel) were being stretched into the blurry cross in the report.
   { name: 'campfire_smoke', spriteKey: 'campfire_cosy_smoke', gravity: -0.02, friction: 0.98, lifetime: 70, size: 0.32, speed: 0.02, color: [0.62, 0.62, 0.62], alpha: 0.85, animated: true, blockAtlas: false, glow: false },
+  // SweepAttackParticle: 8-frame expanding crescent, 4 ticks (the billboard quad
+  // stands in for the vanilla attack-direction plane).
+  { name: 'sweep_attack', spriteKey: 'sweep_attack', gravity: 0, friction: 1.0, lifetime: 4, size: 0.7, speed: 0, color: [1, 1, 1], alpha: 1, animated: true, blockAtlas: false, glow: false },
 ];
 
 export const DEFAULT_POOL_CAPACITY = 10000;

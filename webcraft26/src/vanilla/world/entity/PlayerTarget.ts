@@ -49,8 +49,9 @@ export class PlayerTarget extends LivingEntity {
   }
 
   /** Damage to the human player is applied by the main game, not by mob AI. */
-  hurt(amount: number, attacker: Targetable | null): void {
-    if (amount <= 0 || !this.player) return;
+  hurt(amount: number, attacker: Targetable | null): boolean {
+    if (amount <= 0 || !this.player) return false;
     if (this.onHurt) this.onHurt(amount, attacker);
+    return true;
   }
 }

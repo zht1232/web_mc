@@ -351,6 +351,40 @@ export function spawnBlockBreakParticles(
   return made;
 }
 
+/** Player.attack critical hit: a burst of CritParticle around the hurt entity. */
+export function spawnCriticalHit(x: number, y: number, z: number, count = 10): number {
+  const e = ParticleEngine.get();
+  const rng = e.random;
+  let made = 0;
+  for (let i = 0; i < count; i++) {
+    const ok = e.add({
+      type: ParticleType.CRIT,
+      x: x + spread(rng, 0.35), y: y + spread(rng, 0.35), z: z + spread(rng, 0.35),
+      vx: spread(rng, 0.4), vy: rng.nextFloat() * 0.4 + 0.1, vz: spread(rng, 0.4),
+      size: 0.18 + rng.nextFloat() * 0.1,
+      lifetime: 8,
+    });
+    if (ok >= 0) made++;
+  }
+  return made;
+}
+
+/** Player.attack sweeping hit: one SweepAttackParticle in front of the attacker. */
+export function spawnSweepAttack(x: number, y: number, z: number, yawDeg: number): number {
+  const e = ParticleEngine.get();
+  const rad = (yawDeg * Math.PI) / 180;
+  const ok = e.add({
+    type: ParticleType.SWEEP_ATTACK,
+    x: x + Math.sin(rad) * 1.2,
+    y: y + 1.2,
+    z: z + Math.cos(rad) * 1.2,
+    vx: 0, vy: 0, vz: 0,
+    size: 0.7,
+    lifetime: 4,
+  });
+  return ok >= 0 ? 1 : 0;
+}
+
 /** Explosion burst: one big explosion sprite plus smoke and flame. */
 export function spawnExplosion(x: number, y: number, z: number, radius = 1): number {
   const e = ParticleEngine.get();

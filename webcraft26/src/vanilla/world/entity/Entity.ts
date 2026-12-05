@@ -28,7 +28,7 @@ export interface Targetable {
   isAlive(): boolean;
   getWidth(): number; getHeight(): number;
   distanceToSqr(x: number, y: number, z: number): number;
-  hurt(amount: number, attacker: Targetable | null): void;
+  hurt(amount: number, attacker: Targetable | null): boolean;
 }
 
 /** The subset of the world an entity's AI needs, implemented by EntityManager. */
@@ -285,7 +285,7 @@ export class Entity {
 
   // ---- damage (overridden by LivingEntity) --------------------------------
 
-  hurt(_amount: number, _attacker: Targetable | null): void { /* base entities are invulnerable */ }
+  hurt(_amount: number, _attacker: Targetable | null): boolean { return false; /* base entities are invulnerable */ }
 
   // ---- tick ---------------------------------------------------------------
 

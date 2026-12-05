@@ -389,9 +389,9 @@ export class Villager extends Mob implements Merchant {
   }
 
   /** LivingEntity wakes sleeping villagers when they take damage. */
-  override hurt(amount: number, attacker: Targetable | null): void {
+  override hurt(amount: number, attacker: Targetable | null): boolean {
     if (this.sleeping) this.wakeUp();
-    super.hurt(amount, attacker);
+    return super.hurt(amount, attacker);
   }
 
   /** Finds the nearest mature crop within `radius` blocks (HarvestFarmland.validPos). */

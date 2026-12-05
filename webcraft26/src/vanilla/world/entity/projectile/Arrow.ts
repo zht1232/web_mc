@@ -25,6 +25,10 @@ export class Arrow extends Entity {
   potion: string | null = null;
   /** DataComponents.POTION_DURATION_SCALE: 0.125 for tipped arrows, 1 otherwise. */
   potionDurationScale = 1;
+  /** Punch enchantment level of the bow that fired this arrow. */
+  knockback = 0;
+  /** Flame: set the target on fire for 100 ticks (5 s). */
+  flame = false;
 
   constructor(level: ClientLevel, x: number, y: number, z: number) {
     super(entityType('arrow'), level);
@@ -79,8 +83,12 @@ export class Arrow extends Entity {
       if (e === this || e === this.owner || e.isRemoved() || !e.isAlive()) continue;
       if (!(e instanceof LivingEntity)) continue;
       if (!this.segmentHits(e, oldX, oldY, oldZ)) continue;
-      e.hurt(this.damage, this.owner);
-      this.applyPotionEffects(e);
+      if (e.hurt(this.damage, this.owner)) {
+        this.applyPotionEffects(e);
+        // Punch knockback + Flame (Arrow.onHitEntity).
+        if (this.knockback > 0) e.knockback(this.knockback * 0.6, this.vx, this.vz);
+        if (this.flame) e.setOnFire(100);
+      }
       this.remove();
       return;
     }

@@ -97,9 +97,9 @@ export class LivingEntity extends Entity implements Targetable {
   isAlive(): boolean { return !this.removed && !this.dead; }
 
   /** Vanilla LivingEntity.hurt: i-frames, armor reduction, knockback, death. */
-  hurt(amount: number, attacker: Targetable | null): void {
-    if (this.dead || this.removed || amount <= 0) return;
-    if (this.hurtTime > 0) return; // invulnerability frames
+  hurt(amount: number, attacker: Targetable | null): boolean {
+    if (this.dead || this.removed || amount <= 0) return false;
+    if (this.hurtTime > 0) return false; // invulnerability frames
     const armor = this.getArmorValue();
     const actual = Math.max(0, amount * (1 - Math.min(armor, 20) * 0.04));
     this.health -= actual;
@@ -113,6 +113,7 @@ export class LivingEntity extends Entity implements Targetable {
       this.lastHurtByMobTime = this.tickCount;
     }
     if (this.health <= 0) this.die(attacker);
+    return true;
   }
 
   protected die(_attacker: Targetable | null): void {

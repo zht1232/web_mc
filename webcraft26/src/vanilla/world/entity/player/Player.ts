@@ -72,6 +72,30 @@ export class Player {
   private prevBob = 0;
   private swing = 0;
   swingProgress = 0;
+  /**
+   * Vanilla Player.attackStrengthTicker: ticks since the last attack, used by
+   * getAttackStrengthScale to scale the damage of a not-fully-charged swing.
+   */
+  attackStrengthTicker = 0;
+
+  /** Player.tick: the attack strength recharges every tick, capped at the longest delay. */
+  tickAttackStrength(): void {
+    if (this.attackStrengthTicker < 120) this.attackStrengthTicker++;
+  }
+
+  /** Player.resetAttackStrengthTicker. */
+  resetAttackStrength(): void {
+    this.attackStrengthTicker = 0;
+  }
+
+  /**
+   * Player.getAttackStrengthScale: 0..1 progress of the current weapon's attack
+   * cooldown. `delayTicks` is 20 / attack_speed (5 for the bare hand, 12.5 for a sword).
+   */
+  getAttackStrengthScale(delayTicks: number): number {
+    if (delayTicks <= 0) return 1;
+    return Math.max(0, Math.min(1, this.attackStrengthTicker / delayTicks));
+  }
 
   constructor(x: number, y: number, z: number) {
     this.pos = new Vec3(x, y, z);

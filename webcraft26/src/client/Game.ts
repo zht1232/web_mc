@@ -89,7 +89,8 @@ import { CloudRenderer } from './renderer/environment/CloudRenderer.js';
 import { WeatherRenderer } from './renderer/environment/WeatherRenderer.js';
 import type { LevelLike } from './renderer/environment/EnvCommon.js';
 import {
-  ParticleEngine, spawnBlockBreakParticles, spawnExplosion, spawnHearts, spawnPotionCloudParticles,
+  ParticleEngine, spawnBlockBreakParticles, spawnCriticalHit, spawnExplosion, spawnHearts,
+  spawnPotionCloudParticles, spawnSweepAttack,
 } from './particle/ParticleEngine.js';
 import { AmbientParticles } from './particle/AmbientParticles.js';
 import { SoundEngine, type SoundCategory } from './audio/SoundEngine.js';
@@ -175,6 +176,48 @@ const ACTION_TO_INPUT: Record<string, ContainerInput> = {
   QUICK_CRAFT: ContainerInput.QUICK_CRAFT,
   PICKUP_ALL: ContainerInput.PICKUP_ALL,
 };
+
+/**
+ * Attributes.ATTACK_DAMAGE per item (vanilla 1.21 values): material decides the
+ * sword/axe/pickaxe/shovel/hoe tier, and the mace/trident have their own rows.
+ */
+const WEAPON_DAMAGE: Readonly<Record<string, number>> = {
+  wooden_sword: 4, stone_sword: 5, iron_sword: 6, golden_sword: 4, diamond_sword: 7, netherite_sword: 8,
+  wooden_axe: 7, stone_axe: 9, iron_axe: 9, golden_axe: 7, diamond_axe: 9, netherite_axe: 10,
+  wooden_pickaxe: 2, stone_pickaxe: 3, iron_pickaxe: 4, golden_pickaxe: 2, diamond_pickaxe: 5, netherite_pickaxe: 6,
+  wooden_shovel: 2.5, stone_shovel: 3.5, iron_shovel: 4.5, golden_shovel: 2.5, diamond_shovel: 5.5,
+  netherite_shovel: 6.5,
+  wooden_hoe: 1, stone_hoe: 1, iron_hoe: 1, golden_hoe: 1, diamond_hoe: 1, netherite_hoe: 1,
+  trident: 9, mace: 6,
+};
+
+/** Attributes.ATTACK_SPEED (attacks/second); the cooldown is 20 / speed ticks. */
+const WEAPON_ATTACK_SPEED: Readonly<Record<string, number>> = {
+  wooden_sword: 1.6, stone_sword: 1.6, iron_sword: 1.6, golden_sword: 1.6, diamond_sword: 1.6, netherite_sword: 1.6,
+  wooden_axe: 0.8, stone_axe: 0.8, iron_axe: 0.9, golden_axe: 1.0, diamond_axe: 1.0, netherite_axe: 1.0,
+  wooden_pickaxe: 1.2, stone_pickaxe: 1.2, iron_pickaxe: 1.2, golden_pickaxe: 1.2, diamond_pickaxe: 1.2,
+  netherite_pickaxe: 1.2,
+  wooden_shovel: 1.0, stone_shovel: 1.0, iron_shovel: 1.0, golden_shovel: 1.0, diamond_shovel: 1.0,
+  netherite_shovel: 1.0,
+  wooden_hoe: 1.0, stone_hoe: 2.0, iron_hoe: 3.0, golden_hoe: 1.0, diamond_hoe: 4.0, netherite_hoe: 4.0,
+  trident: 1.1, mace: 0.6,
+};
+
+/** EntityType tags needed by Smite / Bane of Arthropods. */
+const ARTHROPODS: ReadonlySet<string> = new Set([
+  'spider', 'cave_spider', 'silverfish', 'endermite', 'bee',
+]);
+
+/** Item attack damage; bare hand / unknown items deal 1. */
+function weaponDamage(name: string): number {
+  return name ? WEAPON_DAMAGE[name] ?? 1 : 1;
+}
+
+/** Player.getCurrentItemAttackStrengthDelay in ticks (bare hand 4.0 attacks/s = 5 ticks). */
+function weaponAttackDelayTicks(name: string): number {
+  const speed = name ? WEAPON_ATTACK_SPEED[name] ?? 4.0 : 4.0;
+  return speed > 0 ? 20 / speed : 5;
+}
 
 export class Game {
   readonly glCanvas: HTMLCanvasElement;
@@ -271,7 +314,13 @@ export class Game {
 
   /** Index into `survival.inventory`, mirrored so the HUD/GUI agree on the selection. */
   get selectedSlot(): number { return this.survival ? this.survival.inventory.getSelectedSlot() : 0; }
-  set selectedSlot(slot: number) { this.survival?.inventory.setSelectedSlot(slot); }
+  set selectedSlot(slot: number) {
+    if (this.survival && slot !== this.survival.inventory.getSelectedSlot()) {
+      // Player.setItemSlotInHand / Inventory.setSelectedSlot reset the attack charge.
+      this.player?.resetAttackStrength();
+    }
+    this.survival?.inventory.setSelectedSlot(slot);
+  }
   private itemNameTimer = 0;
   private itemName = '';
 
@@ -2424,6 +2473,13 @@ export class Game {
     this.attackCooldown = 4;
     this.player.swingHand();
 
+    // Player.getAttackStrengthScale: the swing charges for the held weapon's cooldown.
+    // Every accepted swing consumes it (Player.resetAttackStrengthTicker).
+    const held = this.survival.getSelectedStack();
+    const heldName = held.item?.name ?? '';
+    const scale = this.player.getAttackStrengthScale(weaponAttackDelayTicks(heldName));
+    this.player.resetAttackStrength();
+
     // Player attack: ray vs entity boxes first (vanilla Player.attack). The block hit is the
     // occlusion limit, so a mob behind a wall cannot be hit.
     const blockHit = this.raycast();
@@ -2439,14 +2495,12 @@ export class Game {
       return;
     }
     if (vehicle instanceof Boat) {
-      this.hitBoat(vehicle);
+      this.hitBoat(vehicle, this.meleeDamage(held, null) * (0.2 + 0.8 * scale * scale));
       return;
     }
     const target = this.findEntityTarget(Math.min(3.5, blockDistance + 0.25));
     if (target) {
-      const damage = this.meleeDamage(this.survival.getSelectedStack().item?.name ?? '');
-      target.hurt(damage, this.entityManager.getPlayerTarget());
-      this.stats.award('custom', 'damage_dealt', Math.round(damage * 10));
+      this.performMeleeAttack(target, held, heldName, scale);
       return;
     }
 
@@ -2461,6 +2515,81 @@ export class Game {
     this.level.setBlockState(hit.x, hit.y, hit.z, 0);
     this.updateNeighbors(hit.x, hit.y, hit.z);
     if (broken !== 0) this.breakEffects(broken, hit.x, hit.y, hit.z);
+  }
+
+  /**
+   * Player.attack(LivingEntity): charge-scaled damage, criticals, Knockback/Fire
+   * Aspect, sweeping and weapon durability.
+   */
+  private performMeleeAttack(
+    target: LivingEntity, stack: ItemStack, name: string, scale: number,
+  ): void {
+    // Critical hit: falling, airborne, not in water/lava, no Blindness, full charge.
+    const crit = scale > 0.9 && this.player.fallDistance > 0 && !this.player.onGround
+      && !this.player.flying && !this.player.inWater && !this.survival.hasEffect('blindness');
+    const sprintAttack = this.player.sprinting && scale > 0.9;
+
+    let damage = this.meleeDamage(stack, target) * (0.2 + 0.8 * scale * scale);
+    if (crit) damage *= 1.5;
+
+    const knockbackLevel = stack.getEnchantmentLevel('knockback');
+    const fireAspect = stack.getEnchantmentLevel('fire_aspect');
+    const attacked = target.hurt(damage, this.entityManager.getPlayerTarget());
+    if (!attacked) return;
+
+    this.stats.award('custom', 'damage_dealt', Math.round(damage * 10));
+
+    // Knockback enchantment / sprint knockback (Player.attack: i * 0.5 + sprint bonus).
+    if (sprintAttack) {
+      target.knockback(0.5 + knockbackLevel * 0.5,
+        target.x - this.player.pos.x, target.z - this.player.pos.z);
+    } else if (knockbackLevel > 0) {
+      target.knockback(knockbackLevel * 0.5,
+        target.x - this.player.pos.x, target.z - this.player.pos.z);
+    }
+    // Fire Aspect: 4 s per level.
+    if (fireAspect > 0) target.setOnFire(fireAspect * 80);
+
+    // Weapon durability: one point per hit, Unbreaking gives 1/(level+1) a free hit.
+    if (this.options.gamemode !== 'creative' && !stack.isEmpty()) {
+      const unbreaking = stack.getEnchantmentLevel('unbreaking');
+      if (unbreaking <= 0 || Math.random() >= 1 / (unbreaking + 1)) stack.hurtAndBreak(1);
+    }
+
+    if (crit) {
+      spawnCriticalHit(target.x, target.y + target.getHeight() * 0.5, target.z);
+      this.sounds.play('entity.player.attack.crit', target.x, target.y, target.z, 1, 1);
+    } else if (!sprintAttack) {
+      this.sounds.play(damage >= 2 ? 'entity.player.attack.strong' : 'entity.player.attack.weak',
+        target.x, target.y, target.z, 1, 1);
+    }
+
+    // Sweeping: sword, on the ground, >=90% charge, not a critical hit, not sprinting.
+    if (scale > 0.9 && !crit && !this.player.sprinting && this.player.onGround
+      && name.endsWith('_sword')) {
+      this.sweepAttack(target, stack);
+    }
+  }
+
+  /** Player.attack sweep: 1 + Sweeping Edge ratio * damage to mobs within 1 block of the target. */
+  private sweepAttack(target: LivingEntity, stack: ItemStack): void {
+    const sweeping = stack.getEnchantmentLevel('sweeping_edge');
+    const ratio = sweeping > 0 ? 1 - 1 / (sweeping + 1) : 0;
+    const damage = 1 + ratio * this.meleeDamage(stack, target);
+    const box = target.getBoundingBox().inflate(1, 0.25, 1);
+    const player = this.entityManager.getPlayerTarget();
+    const px = this.player.pos.x;
+    const pz = this.player.pos.z;
+    for (const entity of this.entityManager.getEntities()) {
+      if (entity === target || !(entity instanceof LivingEntity) || !entity.isAlive()) continue;
+      if (!box.intersects(entity.getBoundingBox())) continue;
+      if (entity.distanceToSqr(px, this.player.pos.y, pz) > 9) continue;
+      if (entity.hurt(damage, player)) {
+        entity.knockback(0.4, entity.x - px, entity.z - pz);
+      }
+    }
+    spawnSweepAttack(this.player.pos.x, this.player.pos.y, this.player.pos.z, this.player.yaw);
+    this.sounds.play('entity.player.attack.sweep', this.player.pos.x, this.player.pos.y, this.player.pos.z, 1, 1);
   }
 
   /** Slab ray/AABB test for the attack reach; returns the closest living entity. */
@@ -3872,10 +4001,22 @@ export class Game {
     return false;
   }
 
-  /** Player.attack damage for the held item + Strength/Weakness (LivingEntity hurt). */
-  private meleeDamage(name: string): number {
-    let damage = name.endsWith('_sword') ? 4 : name.endsWith('_axe') ? 6
-      : name.endsWith('_pickaxe') ? 3 : name.endsWith('_shovel') ? 2.5 : 1;
+  /**
+   * Player.attack damage: item attack damage + Sharpness (0.5 + 0.5*level) +
+   * Smite/Bane of Arthropods (+2.5*level vs the matching mob family) +
+   * Strength/Weakness. The caller applies the charge and critical multipliers.
+   */
+  private meleeDamage(stack: ItemStack, target: LivingEntity | null): number {
+    let damage = weaponDamage(stack.item?.name ?? '');
+    const sharpness = stack.getEnchantmentLevel('sharpness');
+    if (sharpness > 0) damage += 0.5 + 0.5 * sharpness;
+    if (target) {
+      const type = target.getTypeName();
+      const smite = stack.getEnchantmentLevel('smite');
+      if (smite > 0 && isUndeadType(type)) damage += 2.5 * smite;
+      const bane = stack.getEnchantmentLevel('bane_of_arthropods');
+      if (bane > 0 && ARTHROPODS.has(type)) damage += 2.5 * bane;
+    }
     // MobEffects.DAMAGE_BOOST (+3/level) / MobEffects.WEAKNESS (-4/level).
     if (this.survival.hasEffect('strength')) {
       damage += 3 * (this.survival.getEffectLevel('strength') + 1);
@@ -3887,8 +4028,7 @@ export class Game {
   }
 
   /** VehicleEntity.hurtServer for boats: damage accumulates, 40 destroys. */
-  private hitBoat(boat: Boat): void {
-    const damage = this.meleeDamage(this.survival.getSelectedStack().item?.name ?? '');
+  private hitBoat(boat: Boat, damage: number): void {
     if (boat.hitBy(damage, this.options.gamemode === 'creative')) this.breakBoat(boat);
   }
 
@@ -4949,7 +5089,13 @@ export class Game {
     const speed = 1.0 + charge * 2.0;
     arrow.shoot(dir.x * speed, dir.y * speed, dir.z * speed);
     arrow.critical = charge >= 1;
-    arrow.damage = Math.max(1, Math.round(charge * 6 * (arrow.critical ? 1.5 : 1)));
+    // BowItem.releaseUsing: Power adds 0.5 + 0.5*level base damage, Punch knocks
+    // the target back, Flame burns it for 5 s.
+    const power = held.getEnchantmentLevel('power');
+    const baseDamage = charge * 6 + (power > 0 ? 0.5 + 0.5 * power : 0);
+    arrow.damage = Math.max(1, Math.round(baseDamage * (arrow.critical ? 1.5 : 1)));
+    arrow.knockback = held.getEnchantmentLevel('punch');
+    arrow.flame = held.getEnchantmentLevel('flame') > 0;
     this.entityManager.spawnEntity(arrow);
     if (this.options.gamemode !== 'creative') held.hurtAndBreak(1);
     this.sounds.play('entity.arrow.shoot', eye.x, eye.y, eye.z, 1, 1);
@@ -5511,6 +5657,8 @@ export class Game {
 
     if (this.attackCooldown > 0) this.attackCooldown--;
     if (this.useCooldown > 0) this.useCooldown--;
+    // Player.tick: attack strength recharges every tick, independent of the click rate.
+    this.player.tickAttackStrength();
     if (this.bowCharging) {
       const held = this.survival.getSelectedStack();
       if (held.item?.name === 'bow') this.bowCharge = Math.min(20, this.bowCharge + 1);
@@ -6136,6 +6284,11 @@ export class Game {
       effects: [...this.survival.effects.entries()].map(([id, e]) => ({
         id, duration: e.duration, amplifier: e.amplifier,
       })),
+      // Hud.extractCrosshair: the attack indicator only exists when the player can hurt.
+      attackStrength: this.options.gamemode !== 'creative'
+        ? this.player.getAttackStrengthScale(
+          weaponAttackDelayTicks(this.survival.getSelectedStack().item?.name ?? ''))
+        : undefined,
     };
 
     // Dirty check: with the debug overlay off the HUD is a pure function of HudState. Repainting it
@@ -6163,6 +6316,7 @@ export class Game {
       + `|${state.itemNameTimer},${state.itemName},${state.gamemode}`
       + `|fx:${(state.effects ?? []).map((e) => `${e.id}/${e.duration}/${e.amplifier}`).join(';')}`
       + `|${state.hotbar.map(slotSig).join(';')}|${slotSig(state.offhand)}`
+      + `|atk:${state.attackStrength === undefined ? '' : state.attackStrength.toFixed(2)}`
       + `|${pulsing ? state.tickCount : 0}`
       + `|${this.sleeping ? 1 : 0},${this.sleepFade.toFixed(2)}`;
     if (!chatLive && !chatExpired && !toastsActive && !toastsExpired && !state.showDebug

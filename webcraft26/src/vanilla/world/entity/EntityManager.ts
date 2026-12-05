@@ -78,8 +78,8 @@ const MAX_SPAWN_CLUSTER_SIZE = 4;
 const ENTITY_BUDGET = 1600;
 const ENTITY_CULL_TARGET = 1000;
 const ITEM_CULL_DISTANCE_SQR = 64 * 64;
-/** Above the budget, throwaway animals farther than this may be culled. */
-const HARD_CREATURE_CULL_DISTANCE_SQR = 64 * 64;
+/** Never budget-cull animals this close to the player (pets/farms pocket). */
+const MIN_KEEP_DISTANCE_SQR = 24 * 24;
 const MAX_CULLS_PER_TICK = 512;
 /** Named/tamed/utility mobs are never culled by the budget. */
 const ENTITY_CULL_KEEP = new Set([
@@ -406,14 +406,17 @@ export class EntityManager implements MobWorld {
     if (total <= ENTITY_BUDGET) return;
     const p = this.playerTarget;
     if (!p) return;
-    let remaining = Math.min(MAX_CULLS_PER_TICK, total - ENTITY_CULL_TARGET);
-    if (remaining <= 0) return;
+    const removeBudget = Math.min(MAX_CULLS_PER_TICK, total - ENTITY_CULL_TARGET);
+    if (removeBudget <= 0) return;
     const px = p.x, py = p.y, pz = p.z;
-    // The budget only matters once the population is far past normal (~200): at that point
-    // cull animals beyond 64 blocks. A farm/pen near the player is inside that radius, so
-    // normal builds are untouched while a mushroom-island explosion converges in ~1 s.
-    const creatureDistance2 = HARD_CREATURE_CULL_DISTANCE_SQR;
-    for (let i = 0; i < this.entities.length && remaining > 0; i++) {
+    // Farthest-first: a runaway population is usually packed around the player (saved chicken
+    // farms / repeatedly generated passive mobs), so a fixed radius cannot bound it. Remove
+    // the most distant throwaway entities first and never touch the 24-block pocket around
+    // the player, where pets/farms live.
+    const items: Entity[] = [];
+    const mobs: Entity[] = [];
+    const dists: number[] = [];
+    for (let i = 0; i < this.entities.length; i++) {
       const e = this.entities[i];
       if (e.removed) continue;
       const name = e.getTypeName().replace(/^minecraft:/, '');
@@ -421,20 +424,25 @@ export class EntityManager implements MobWorld {
       const d2 = e.distanceToSqr(px, py, pz);
       if (e instanceof ItemEntity || e instanceof ExperienceOrb) {
         if (d2 <= ITEM_CULL_DISTANCE_SQR) continue;
+        items.push(e); dists.push(d2);
       } else if (e instanceof Mob) {
-        if (d2 <= creatureDistance2) continue;
-        // Tamed pets are player property.
+        if (d2 <= MIN_KEEP_DISTANCE_SQR) continue;
         if (e.tamed) continue;
         const cat = e.getCategory();
         if (cat !== MobCategory.CREATURE && cat !== MobCategory.AMBIENT
           && cat !== MobCategory.WATER_CREATURE && cat !== MobCategory.WATER_AMBIENT
           && cat !== MobCategory.UNDERGROUND_WATER_CREATURE && cat !== MobCategory.AXOLOTLS) continue;
-      } else {
-        continue;
+        mobs.push(e); dists.push(d2);
       }
+    }
+    const all = items.concat(mobs);
+    // Index sort by descending distance (keep the nearest).
+    const order = Array.from(all.keys()).sort((a, b) => dists[b] - dists[a]);
+    const count = Math.min(removeBudget, order.length);
+    for (let i = 0; i < count; i++) {
+      const e = all[order[i]];
       this.persistentCullHandler?.(e);
       e.remove();
-      remaining--;
     }
   }
 

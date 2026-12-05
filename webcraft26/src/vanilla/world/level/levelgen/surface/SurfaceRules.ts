@@ -713,6 +713,28 @@ export class SurfaceSystem {
     return temperature < 0.15;
   }
 
+  /**
+   * Port of SurfaceSystem.topMaterial: used by the carvers when a grass/mycelium block is
+   * removed and the dirt below would otherwise be exposed.
+   */
+  topMaterialAt(
+    chunk: LevelChunk,
+    access: ChunkBlockAccess,
+    wgHeight: Int16Array,
+    noiseChunk: NoiseChunk,
+    ruleAst: RuleNode,
+    blockX: number,
+    blockY: number,
+    blockZ: number,
+    underFluid: boolean,
+  ): number | null {
+    const ctx = new SurfaceContext(this, chunk, access, wgHeight, noiseChunk, this.minGenY, this.genDepth);
+    const rule = compileRule(ruleAst, ctx, this, this.minGenY, this.genDepth, this.biomeIdsByName);
+    ctx.updateXZ(blockX, blockZ);
+    ctx.updateY(1, 1, underFluid ? blockY + 1 : MIN_VALUE, blockY);
+    return rule.tryApply();
+  }
+
   /** Runs the vanilla SurfaceSystem.buildSurface column loop. */
   buildSurface(
     chunk: LevelChunk,

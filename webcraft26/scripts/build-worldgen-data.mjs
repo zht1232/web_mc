@@ -194,6 +194,7 @@ function buildWorldgen() {
     biomes: buildBiomes(order),
     configuredFeatures: loadRegistry('worldgen/configured_feature'),
     placedFeatures: loadRegistry('worldgen/placed_feature'),
+    configuredCarvers: loadRegistry('worldgen/configured_carver'),
     structureSets: loadRegistry('worldgen/structure_set'),
     structures: loadRegistry('worldgen/structure'),
     templatePools: loadRegistry('worldgen/template_pool'),

@@ -10,8 +10,6 @@
 //
 // Not ported (see the report for the visual impact):
 //   * OreVeinifier  - ore veins are part of fillFromNoise, not of the density graph
-//   * carvers       - caves already come from the density function; carvers only add the
-//                     "carved" overhangs that 1.18+ expresses in density anyway
 //   * Beardifier    - structure pieces do not exist yet at this stage
 //   * Blender       - no neighbouring chunks in a fresh world (blend_density is a pass-through)
 //   * biome zoom    - surface rules read the raw quart-cell biome (see getBiome)
@@ -43,6 +41,7 @@ import {
 } from './biome/Climate.js';
 import { parseSurfaceRule, RuleJson, RuleNode, SurfaceSystem } from './surface/SurfaceRules.js';
 import { FluidPicker, FluidStatus } from './aquifer/Aquifer.js';
+import { CarverEngine, type CarveChunkStats, type ConfiguredCarverJson } from './carver/Carvers.js';
 import { FeatureGenerator } from './feature/FeatureGenerator.js';
 import { VillageGenerator } from './structure/VillageGenerator.js';
 import type { StructureAssets } from './structure/StructureTemplate.js';
@@ -116,6 +115,7 @@ export interface WorldgenData {
   biomes: Record<string, BiomeJson> | BiomeJson[];
   /** public/mc/tags.json -> block, attached by loadWorldgenData for feature generation. */
   blockTags?: Record<string, string[]>;
+  configuredCarvers?: Record<string, ConfiguredCarverJson>;
   [key: string]: unknown;
 }
 
@@ -151,6 +151,8 @@ interface BiomeTable {
   byName: Map<string, number>;
   temperature: Float64Array;
   names: string[];
+  /** configured carver ids per biome (vanilla BiomeGenerationSettings#getCarvers) */
+  carvers: string[][];
 }
 
 function biomeTable(data: WorldgenData): BiomeTable {
@@ -160,12 +162,15 @@ function biomeTable(data: WorldgenData): BiomeTable {
   const byName = new Map<string, number>();
   const temperature = new Float64Array(maxId + 1).fill(1);
   const names = new Array<string>(maxId + 1).fill('');
+  const carvers = new Array<string[]>(maxId + 1).fill(null as unknown as string[]);
   for (const b of list) {
     byName.set(b.name, b.id);
     temperature[b.id] = b.temperature;
     names[b.id] = b.name;
+    // A few biome json files write a single carver id instead of a list (nether biomes).
+    carvers[b.id] = Array.isArray(b.carvers) ? b.carvers : b.carvers ? [b.carvers as unknown as string] : [];
   }
-  return { byName, temperature, names };
+  return { byName, temperature, names, carvers };
 }
 
 /**
@@ -200,6 +205,12 @@ export class NoiseChunkGenerator {
   private readonly surface: SurfaceSystem;
   private readonly surfaceRule: RuleNode;
   private readonly aquiferRandom: PositionalRandomFactory;
+  private readonly carverEngine: CarverEngine;
+  /** Aggregate counters for tests / the debug overlay (main-thread generation only). */
+  readonly carveStats = {
+    chunks: 0, carvedBlocks: 0, caveBlocks: 0, canyonBlocks: 0, fluidBlocks: 0, lavaBlocks: 0,
+    maxCarvedY: -Infinity,
+  };
 
   private readonly defaultBlock: number;
   private readonly airState: number;
@@ -429,6 +440,22 @@ export class NoiseChunkGenerator {
       ]),
     });
     this.surfaceRule = parseSurfaceRule(settings.surface_rule, mc);
+    this.carverEngine = new CarverEngine(
+      mc,
+      {
+        seed,
+        minY: this.minY,
+        height: this.height,
+        biomeCarvers: this.biomes.carvers,
+        topMaterial: (chunk, access, noiseChunk, wgHeight, x, y, z, underFluid) =>
+          this.surface.topMaterialAt(chunk, access, wgHeight, noiseChunk, this.surfaceRule, x, y, z, underFluid),
+        air: this.airState,
+        water: this.fluidLookup.water,
+        lava: this.fluidLookup.lava,
+      },
+      data.configuredCarvers ?? {},
+      data.blockTags?.['minecraft:overworld_carver_replaceables'] ?? [],
+    );
 
     this.featureGenerator = features
       ? new FeatureGenerator(mc, data, seed, { getBiome: (x, y, z) => this.getBiome(x, y, z) })
@@ -482,10 +509,17 @@ export class NoiseChunkGenerator {
     const access = new ChunkBlockAccess(chunk);
     noiseChunk.fillInterpolators();
     const wgHeight = this.fillBlocks(chunk, noiseChunk, access);
-    noiseChunk.release();
 
     this.fillBiomes(chunk);
     this.surface.buildSurface(chunk, wgHeight, noiseChunk, this.surfaceRule, access);
+
+    // Vanilla order: surface -> carvers -> structures/features. Carving protects the top 7
+    // blocks, so the heightmaps and structure anchors stay untouched.
+    const carved = this.carverEngine.apply(
+      chunk, access, noiseChunk, wgHeight, (x, y, z) => this.getBiome(x, y, z),
+    );
+    noiseChunk.release();
+    if (carved) this.addCarveStats(carved);
 
     // Structures (vanilla order: structure step runs after the surface rules, before feature
     // decoration). The jigsaw generator materialises the vanilla village piece list; the
@@ -565,6 +599,16 @@ export class NoiseChunkGenerator {
       }
     }
     return wgHeight;
+  }
+
+  private addCarveStats(stats: CarveChunkStats): void {
+    this.carveStats.chunks++;
+    this.carveStats.carvedBlocks += stats.carvedBlocks;
+    this.carveStats.caveBlocks += stats.caveCarved;
+    this.carveStats.canyonBlocks += stats.canyonCarved;
+    this.carveStats.fluidBlocks += stats.fluidBlocks;
+    this.carveStats.lavaBlocks += stats.lavaBlocks;
+    if (stats.maxCarvedY > this.carveStats.maxCarvedY) this.carveStats.maxCarvedY = stats.maxCarvedY;
   }
 
   /** Port of ChunkAccess.fillBiomesFromNoise at 4x4x4 quart resolution. */

@@ -77,6 +77,7 @@ node scripts/test-structure-loot.mjs          # 结构箱子战利品：7 张表
 node scripts/test-icons.mjs                   # 物品图标
 node scripts/test-taa.mjs                     # TAA
 npx tsx scripts/test-mesher.mts               # 区块网格 64 项
+npx tsx scripts/test-carvers.mts              # 洞穴/峡谷：配置/雕刻量/地下性/top7 保护/含水层/确定性 11 项
 npx tsx scripts/_test-runjump.mts             # 跑跳物理
 node scripts/smoke.mjs                        # 19 场景浏览器冒烟
 node scripts/shot-mobs.mjs                    # 生物截图（day/night/hurt/death/shadow）
@@ -187,6 +188,7 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 | 项 | 状态 | 说明 |
 |---|---|---|
 | 密度噪声地形 / 生物群系 / 含水层 / 地表规则 | ✅ | `NoiseChunkGenerator` |
+| 洞穴 / 峡谷雕刻 | ✅ | 2026-12-05：`WorldCarver` + `CaveWorldCarver` + `CanyonWorldCarver` 移植（carver 数据见 `configured_carver`，按 biome 的 carver 列表在 surface 后、结构前雕刻）；CarvingMask/分支隧道/blob 房间/ravine 宽度因子、含水层水/岩浆、草下方 dirt→topMaterial、顶部 7 格保护。奶酪/面条洞穴仍来自 density。缺口：矿井生成器、深暗之域/紫晶洞/远古城市/试炼密室、OreVeinifier |
 | 树木/花草/矿/湖/甘蔗等 feature | ✅ | `features/` 22 种 |
 | 村庄 | ✅ | 2026-11-29：原版 **jigsaw 管线**移植（structure set 随机分布 + 5 种村庄按权重抽取 + template pool/processor/BFS 拼装），城镇中心/街道/房屋/农田/广场全部来自 jar 内 478 个 NBT；模板缺失时回退程序化村庄。结构自带实体（村民/僵尸村民/猫/铁傀儡/牛羊猪）与 feature 装饰（橡树/云杉/金合欢、花丛、干草堆/西瓜/南瓜/冰/雪/仙人掌）已物化并随区块存档；WORLD_SURFACE_WG 改用精确密度扫描，修掉快速近似把整段街道埋进山体的问题 |
 | 掠夺者前哨站 / 小径遗迹 | ⚠️ | 2026-11-29：jigsaw 生成器推广到主世界全部已接入结构 set（村庄 + 前哨站 + 小径遗迹），资源包递归提取 573 模板（912 KB）。前哨站生成瞭望塔/平台/帐篷/笼子（笼内铁傀儡实体），小径遗迹生成泥砖/陶瓦/砂砾废墟；非 legacy 元素开始放置空气方块以挖空地形。缺口：前哨站不生成掠夺者（缺 `PillagerOutpostStructure.afterPlace` 与掠夺者 AI/弩），小径遗迹的 `bury` 地形埋藏与考古战利品未实现 |
@@ -196,7 +198,7 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 | 沙漠神殿 | ⚠️ | 2026-11-29：`minecraft:desert_pyramid` + `DesertPyramidPiece` 过程式移植——21×21 砂岩金字塔、四角橙色陶瓦/切制砂岩装饰、隐藏宝藏室的 3×3 TNT 陷阱与 4 个箱子、楼梯与地下密室（沙堆 + 塌陷屋顶 + 可疑沙）；按足迹最低地表锚定，N/E/S/W 朝向使用原版 mirror/rotation。2026-12-05：4 个宝藏室箱子接 `chests/desert_pyramid`，首次打开生成。剩余缺口：考古战利品未接；极端沙丘地形可能半埋（原版同样按最低地表锚定） |
 | 丛林神庙 | ⚠️ | 2026-11-29：`minecraft:jungle_pyramid` + `JungleTemplePiece` 过程式移植——12×15 圆石/苔石（40%/60% 选择器）神庙、楼梯、拌线钩+拌线+发射器陷阱、隐藏活塞/拉杆/中继器密室与 2 个箱子；平均地表锚定 + 原版朝向。2026-12-05：2 个箱子接 `chests/jungle_temple`，首次打开生成。剩余缺口：发射器战利品未接且发射器不会实际发射箭（无发射器行为） |
 | 海底废墟 | ⚠️ | 2026-11-29：`minecraft:ocean_ruins` + `OceanRuinPieces` 移植——structure set 随机分布（spacing 20 / separation 8 / salt 14357621）+ 冷/暖群系 1:1 加权 + `has_structure/ocean_ruin_cold|warm` 标签校验；48 种 `underwater_ruin/*` 模板（warm/brick/cracked/mossy 与 big_*），30% 概率升级为大废墟并按 0.9 概率生成 4–8 个簇，簇 piece 不交叠 parent bbox；高度取 OCEAN_FLOOR（旋转足迹最低地板 +1）；`BlockRotProcessor` 按 piece 位置种子逐方块腐蚀（integrity），跳过空气与 `structure_block` 标记。2026-12-05：`chest` data marker 按大/小废墟接 `chests/underwater_ruin_big|small`，首次打开生成。剩余缺口：不生成溺尸标记 |
-| 下界/末地/要塞/矿洞 | ❌ | 只有主世界 |
+| 下界/末地/要塞/矿洞 | ❌ | 只有主世界；矿井仍无生成器（洞穴/峡谷雕刻已完成） |
 | 存档 | ✅ | IndexedDB 自定义分块存储；支持 `.mca` 区域导入/导出 |
 | 存档写入安全 | ✅ | 2026-11-28 修审阅 P1：批量写入成功后才清除脏标记/登记已保存（失败批次下次重试，写入期间新增的 section 保持脏）；未激活区块不再被空实体列表覆盖；玩家存档覆盖 0–42 槽（盔甲/副手/鞍）；流浪商人报价与使用次数写入区块记录；村民/驯服宠物改为世界级快照（卸载前快照、回载时重生、死亡时清除），离开区块再保存不再丢失 |
 | 有限/无限世界 | ✅ | 区块流式加载；不是 Anvil 全尺寸世界 |
@@ -1236,6 +1238,25 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
   双箱两半分别生成、雪屋 data marker 经 worker 存活）；回归
   `test-container-persistence` 8/8、`test-double-chest` 11/11、雪屋 6/6、
   沉船 5/5、沙漠神殿 7/7、丛林神庙 6/6、海底废墟 4/4；`tsc` 0。
+
+### 洞穴 / 峡谷雕刻（2026-12-05）
+
+- 数据：`build-worldgen-data.mjs` 新增 `configuredCarvers`
+  （`worldgen/configured_carver`），本版包含 cave、cave_extra_underground、
+  canyon、nether_cave；前三个已接入主世界，nether_cave 等维度移植后再用。
+- 运行时：新增 `levelgen/carver/Carvers.ts`——`WorldCarver.carveEllipsoid/
+  carveBlock/canReach`、`CaveWorldCarver`（blob 房间 + 最多 4 层分支隧道）、
+  `CanyonWorldCarver`（ravine、宽度因子、垂直半径曲线），逐项对照 26.2 Java。
+  种子按 `setLargeFeatureSeed(worldSeed + carverIndex, sourceChunk)`，与
+  vanilla 的 17×17 源区块循环一致；源区块 biome 结果带缓存。
+- 管线：vanilla 顺序 `fill → surface → carvers → structures → features`。
+  雕刻保护顶端 7 格，因此 WORLD_SURFACE_WG 与结构锚点不变；草/菌丝被挖掉后
+  用 `SurfaceSystem.topMaterialAt` 回填下方泥土；水/岩浆来自区块含水层。
+- 验证：`test-carvers` **11/11**（3 个 carver 载入、25 区块 44803 格被雕、
+  cave 37870 / canyon 6933、地下空气/水/岩浆、maxCarvedY 未进入顶端、
+  同种子逐方块复现且计数一致、异种子必不同）；回归 `test-features`（全 PASS）、
+  雪屋 8/8、沉船 7/7、沙漠神殿 9/9、丛林神庙 8/8、海底废墟 4/4、
+  女巫小屋 7/7、`test-structure-loot` 11/11、`test-boot-time` 3/3；`tsc` 0。
 
 
 

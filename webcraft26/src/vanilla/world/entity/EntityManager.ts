@@ -67,6 +67,26 @@ const PLAYER_MIN_SPAWN_DISTANCE_SQR = 24 * 24;
 const MOB_CAP_CHUNKS = 289; // (2 * SPAWN_DISTANCE_CHUNK + 1) ^ 2
 /** Vanilla Mob.getMaxSpawnClusterSize. */
 const MAX_SPAWN_CLUSTER_SIZE = 4;
+
+/**
+ * Browser-port entity budget. Vanilla lets persistent animals live forever and saves
+ * unloaded chunks, so exploring a mushroom island only grows the *saved* population.
+ * This port keeps every live entity in one array and iterates it every tick, so an
+ * unbounded population turns into an unbounded tick cost. Above the budget, cull the
+ * farthest throwaway entities in small batches per tick.
+ */
+const ENTITY_BUDGET = 1600;
+const ENTITY_CULL_TARGET = 1000;
+const ITEM_CULL_DISTANCE_SQR = 64 * 64;
+/** Above the budget, throwaway animals farther than this may be culled. */
+const HARD_CREATURE_CULL_DISTANCE_SQR = 64 * 64;
+const MAX_CULLS_PER_TICK = 512;
+/** Named/tamed/utility mobs are never culled by the budget. */
+const ENTITY_CULL_KEEP = new Set([
+  'villager', 'wandering_trader', 'trader_llama', 'iron_golem', 'snow_golem',
+  'cat', 'wolf', 'parrot', 'allay', 'armor_stand', 'item_frame', 'glow_item_frame',
+  'painting', 'leash_knot',
+]);
 /** Vanilla spawns persistent categories (CREATURE, water...) only on this interval. */
 const PERSISTENT_SPAWN_INTERVAL = 400;
 
@@ -345,6 +365,7 @@ export class EntityManager implements MobWorld {
     }
 
     this.compact();
+    this.cullExcess();
     this.flushSpawns(); // arrows / items created during entity ticks
     if (this.tickCounter % this.spawnInterval === 0) this.tryNaturalSpawn();
   }
@@ -371,6 +392,50 @@ export class EntityManager implements MobWorld {
     if (e.getTypeName().endsWith('minecart')) return false;
     const cat = e.getCategory();
     return !cat.isPersistent() || cat === MobCategory.MONSTER;
+  }
+
+  /**
+   * Hard live-entity budget (browser port). Persistent animals never despawn in vanilla,
+   * so flying across a mushroom island piles up thousands of live mobs; every tick then
+   * pays for the array walk and the world save grows without bound. Cull only throwaway
+   * entities (far items/orbs and far untamed animals) in small batches so a frame never
+   * stalls, and keep villagers/pets/named mobs/utility entities untouched.
+   */
+  private cullExcess(): void {
+    const total = this.entities.length;
+    if (total <= ENTITY_BUDGET) return;
+    const p = this.playerTarget;
+    if (!p) return;
+    let remaining = Math.min(MAX_CULLS_PER_TICK, total - ENTITY_CULL_TARGET);
+    if (remaining <= 0) return;
+    const px = p.x, py = p.y, pz = p.z;
+    // The budget only matters once the population is far past normal (~200): at that point
+    // cull animals beyond 64 blocks. A farm/pen near the player is inside that radius, so
+    // normal builds are untouched while a mushroom-island explosion converges in ~1 s.
+    const creatureDistance2 = HARD_CREATURE_CULL_DISTANCE_SQR;
+    for (let i = 0; i < this.entities.length && remaining > 0; i++) {
+      const e = this.entities[i];
+      if (e.removed) continue;
+      const name = e.getTypeName().replace(/^minecraft:/, '');
+      if (ENTITY_CULL_KEEP.has(name)) continue;
+      const d2 = e.distanceToSqr(px, py, pz);
+      if (e instanceof ItemEntity || e instanceof ExperienceOrb) {
+        if (d2 <= ITEM_CULL_DISTANCE_SQR) continue;
+      } else if (e instanceof Mob) {
+        if (d2 <= creatureDistance2) continue;
+        // Tamed pets are player property.
+        if (e.tamed) continue;
+        const cat = e.getCategory();
+        if (cat !== MobCategory.CREATURE && cat !== MobCategory.AMBIENT
+          && cat !== MobCategory.WATER_CREATURE && cat !== MobCategory.WATER_AMBIENT
+          && cat !== MobCategory.UNDERGROUND_WATER_CREATURE && cat !== MobCategory.AXOLOTLS) continue;
+      } else {
+        continue;
+      }
+      this.persistentCullHandler?.(e);
+      e.remove();
+      remaining--;
+    }
   }
 
   // ---- natural spawning ---------------------------------------------------
@@ -550,11 +615,12 @@ export class EntityManager implements MobWorld {
       const e = this.entities[i];
       if (!e.removed && e.getCategory() === MobCategory.CREATURE) creatures++;
     }
-    const creatureCap = MobCategory.CREATURE.getMaxInstancesPerChunk()
-      * Math.max(1, this.activeChunks.size) / MOB_CAP_CHUNKS;
-    // Only clamp once the session already holds a crowd: small/fresh worlds keep the
-    // vanilla chunk-generation behaviour (and the headless spawn tests).
-    if (this.entities.length > 500 && creatures >= creatureCap) return;
+    const creatureCap = Math.max(64, MobCategory.CREATURE.getMaxInstancesPerChunk()
+      * Math.max(1, this.activeChunks.size) / MOB_CAP_CHUNKS);
+    // Apply the clamp from the start (with a 64-animal floor for small worlds): letting
+    // exploration spawn animals until the session holds 500+ is what piled up thousands
+    // of mooshrooms on mushroom islands.
+    if (creatures >= creatureCap) return;
     const biomeId = this.level.getBiome(cx * 16 + 8, this.level.seaLevel + 8, cz * 16 + 8);
     const biome = this.biomeById.get(biomeId);
     if (!biome) return;

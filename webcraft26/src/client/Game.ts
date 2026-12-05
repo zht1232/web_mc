@@ -6233,6 +6233,16 @@ export class Game {
     // DebugEntryBiome prints `biome.unwrapKey().identifier()` — already namespaced.
     const biomeId = biome.includes(':') ? biome : `minecraft:${biome}`;
     const entities = this.entityManager.getEntities();
+    // Top entity types: the bare count cannot tell a mooshroom explosion from leftover
+    // item drops. Three entries are enough to diagnose a leak from an F3 screenshot.
+    const entityTypes = new Map<string, number>();
+    for (const e of entities) {
+      if (e.isRemoved()) continue;
+      const n = e.getTypeName().replace(/^minecraft:/, '');
+      entityTypes.set(n, (entityTypes.get(n) ?? 0) + 1);
+    }
+    const topEntities = [...entityTypes.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3)
+      .map(([n, c]) => `${n} ${c}`).join(', ');
     const stats = this.renderer.meshStats;
     // gl.getParameter is a synchronous driver call and these strings never change: query once.
     this.glInfoCache ??= {
@@ -6266,7 +6276,7 @@ export class Game {
       // day_count
       { lines: [`第 ${Math.floor(this.level.time / 24000) + 1} 天`] },
       // entity_render_stats (LevelExtractor.entityStatistics: "E: rendered/total, SD: n")
-      { lines: [`实体: ${this.entityRenderer.lastDrawCallCount}/${entities.length}`] },
+      { lines: [`实体: ${this.entityRenderer.lastDrawCallCount}/${entities.length}${topEntities ? ` (${topEntities})` : ''}`] },
       // fps (DebugEntryFps: "%d fps T: %s%s"; limit 260 prints "inf", no present mode in a browser)
       { priority: [`${this.fps} 帧/秒`] },
       // game_version (DebugEntryVersion)

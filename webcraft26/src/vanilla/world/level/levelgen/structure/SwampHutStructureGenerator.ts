@@ -218,10 +218,17 @@ export class SwampHutStructureGenerator {
       stairsSOuterRight: this.mc.stateOf('spruce_stairs', { facing: 'south', half: 'bottom', shape: 'outer_right', waterlogged: 'false' }),
     };
     let wrote = false;
+    // Highest solid block per rotated footprint column, used to uncover the hut afterwards.
+    const tops = new Map<number, number>();
     const place = (base: number, lx: number, ly: number, lz: number): void => {
       const [x, y, z] = this.worldPos(layout, lx, ly, lz);
       if (x < minX || x > maxX || z < minZ || z > maxZ || y < this.minY || y >= this.maxY) return;
       access.set(x, y, z, this.stateFor(base, layout.orientation));
+      if (base !== states.air) {
+        const key = lz * 16 + lx;
+        const top = tops.get(key);
+        if (top === undefined || y > top) tops.set(key, y);
+      }
       wrote = true;
     };
     const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, base: number): void => {
@@ -281,6 +288,17 @@ export class SwampHutStructureGenerator {
     // SwampHutPiece spawns a witch and a black cat at local (2,2,5).
     this.recordEntity(layout, chunk, 2, 2, 5, 'witch', 0);
     this.recordEntity(layout, chunk, 2, 2, 5, 'cat', 0);
+
+    // Uncover: trim terrain that rises above the roof (average-height anchoring on a slope).
+    for (const [key, top] of tops) {
+      const lx = key % 16, lz = Math.floor(key / 16);
+      const [x, , z] = this.worldPos(layout, lx, 0, lz);
+      if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
+      const terrainTop = this.firstFreeHeight(x, z) - 1;
+      for (let y = top + 1; y <= terrainTop && y < this.maxY; y++) {
+        if (access.get(x, y, z) !== 0) access.set(x, y, z, 0);
+      }
+    }
     return wrote;
   }
 

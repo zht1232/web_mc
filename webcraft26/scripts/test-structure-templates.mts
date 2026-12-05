@@ -137,18 +137,33 @@ const jigsaw = new JigsawStructuresGenerator(
 const placement = new RandomSpreadPlacement(34, 8, 10387312);
 let layout: ReturnType<JigsawStructuresGenerator['layoutFor']> = null;
 let origin: { x: number; z: number } | null = null;
+// Feature connectors are probabilistic and terrain-dependent, so the village used for the
+// materialisation checks above may not have any decor. Keep a second layout that definitely has
+// a hay pile to verify feature-pool decoration separately (the generated decor is clipped to the
+// chunks around the connector).
+let decorLayout: typeof layout = null;
+let decorHay: { x: number; y: number; z: number } | null = null;
 outer:
 for (let gx = -20; gx <= 20; gx++) {
   for (let gz = -20; gz <= 20; gz++) {
     const candidate = placement.potentialChunk(SEED, gx * 34, gz * 34, new StructureRandom());
     const candidateLayout = jigsaw.layoutFor('minecraft:villages', candidate.x, candidate.z);
     if (!candidateLayout) continue;
+    if (!decorLayout) {
+      const hay = candidateLayout.pieces.find((p) =>
+        p.element.kind === 'feature' && String((p.element as { feature?: string }).feature).includes('pile_hay'));
+      if (hay) {
+        decorLayout = candidateLayout;
+        decorHay = { x: hay.position.x, y: hay.position.y, z: hay.position.z };
+      }
+    }
     const groups = candidateLayout.pieces.map((p) => p.element.parts[0]?.template.name ?? p.element.kind);
-    if (groups.some((n) => n.includes('/town_centers/')) && groups.filter((n) => n.includes('/houses/')).length >= 4) {
+    if (layout === null
+      && groups.some((n) => n.includes('/town_centers/')) && groups.filter((n) => n.includes('/houses/')).length >= 4) {
       layout = candidateLayout;
       origin = candidate;
-      break outer;
     }
+    if (layout !== null && decorLayout !== null) break outer;
   }
 }
 check('vanilla jigsaw village assembled', !!layout, layout && origin
@@ -161,9 +176,14 @@ const countMatching = (fragment: string): number => partNames.filter((n) => n.in
 check('layout has the town centre', countMatching('/town_centers/') === 1, `count=${countMatching('/town_centers/')}`);
 check('layout has streets and houses', countMatching('/streets/') > 5 && countMatching('/houses/') >= 4,
   `streets=${countMatching('/streets/')} houses=${countMatching('/houses/')}`);
-check('layout includes feature connectors (decor)', partNames.some((n) => n === 'feature'),
-  `feature=${countMatching('feature')} [${layout.pieces.filter((p) => p.element.kind === 'feature')
-    .map((p) => `${p.element.feature}@${p.position.x},${p.position.y},${p.position.z}`).join(', ')}]`);
+{
+  const decorNames = (decorLayout ?? layout).pieces
+    .map((p) => p.element.parts[0]?.template.name ?? p.element.kind);
+  check('layout includes feature connectors (decor)', decorNames.some((n) => n === 'feature'),
+    `feature=${decorNames.filter((n) => n === 'feature').length} [${(decorLayout ?? layout).pieces
+      .filter((p) => p.element.kind === 'feature')
+      .map((p) => `${p.element.feature}@${p.position.x},${p.position.y},${p.position.z}`).join(', ')}]`);
+}
 const signature = (l: NonNullable<typeof layout>): string => JSON.stringify(l.pieces.map((p) => ({
   name: p.element.parts[0]?.template.name ?? p.element.kind,
   position: p.position, rotation: p.rotation, box: p.box,
@@ -216,9 +236,30 @@ const getBlock = (x: number, y: number, z: number): number => {
   check('vanilla village blocks appear in generated chunks',
     counts.beds > 0 && counts.glass_pane > 0 && counts.wall_torch > 0 && counts.dirt_path > 10,
     JSON.stringify(counts));
-  check('feature-pool decor materialises (hay piles)', counts.hay_block > 0, `hay_block=${counts.hay_block}`);
   check('meeting point bell is generated', counts.bell >= 1, `bell=${counts.bell}`);
   check('no technical jigsaw blocks leak into the world', counts.jigsaw === 0, `jigsaw=${counts.jigsaw}`);
+}
+
+{
+  // Feature-pool decor (hay piles) is verified on the layout that has the connector: generate the
+  // 3x3 chunks around it (the placed feature is deterministic per connector and clipped per chunk).
+  let hay = 0;
+  if (decorHay) {
+    const hx = decorHay.x >> 4, hz = decorHay.z >> 4;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const chunk = new LevelChunk(hx + dx, hz + dz, -64, 384, mc);
+        gen.generateChunk(chunk);
+        for (const section of chunk.sections) {
+          if (!section) continue;
+          for (let i = 0; i < 4096; i++) {
+            if (nameOf[section.states.get(i)] === 'hay_block') hay++;
+          }
+        }
+      }
+    }
+  }
+  check('feature-pool decor materialises (hay piles)', hay > 0, `hay_block=${hay}`);
 }
 
 {

@@ -210,11 +210,18 @@ export class JungleTempleStructureGenerator {
     const redNS = S('redstone_wire', { north: 'side', south: 'side', east: 'none', west: 'none', power: '0' });
     const air = 0;
     let wrote = false;
+    // Highest solid block per rotated footprint column, used to uncover the temple afterwards.
+    const tops = new Map<number, number>();
 
     const place = (state: number, lx: number, ly: number, lz: number): void => {
       const [x, y, z] = this.worldPos(layout, lx, ly, lz);
       if (x < minX || x > maxX || z < minZ || z > maxZ || y < this.minY || y >= this.maxY) return;
       access.set(x, y, z, this.orientedState(state, layout.orientation));
+      if (state !== air) {
+        const key = lz * WIDTH + lx;
+        const top = tops.get(key);
+        if (top === undefined || y > top) tops.set(key, y);
+      }
       wrote = true;
     };
     const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, state: number): void => {
@@ -337,6 +344,18 @@ export class JungleTempleStructureGenerator {
     place(S('sticky_piston', { facing: 'west' }), 10, -1, 8);
     place(S('repeater', { facing: 'north', delay: '1', locked: 'false', powered: 'false' }), 10, -2, 10);
     place(S('chest', { facing: 'north', type: 'single', waterlogged: 'false' }), 9, -3, 10);
+
+    // Uncover: trim terrain that rises above the temple (average-height anchoring puts the
+    // uphill side of a slope over the walls/roof).
+    for (const [key, top] of tops) {
+      const lx = key % WIDTH, lz = Math.floor(key / WIDTH);
+      const [x, , z] = this.worldPos(layout, lx, 0, lz);
+      if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
+      const terrainTop = this.firstFreeHeight(x, z) - 1;
+      for (let y = top + 1; y <= terrainTop && y < this.maxY; y++) {
+        if (access.get(x, y, z) !== 0) access.set(x, y, z, 0);
+      }
+    }
     return wrote;
   }
 }

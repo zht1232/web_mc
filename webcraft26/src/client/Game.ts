@@ -2044,6 +2044,11 @@ export class Game {
       'cat', 'wolf', 'parrot', 'allay', 'armor_stand', 'item_frame', 'glow_item_frame',
       'painting', 'leash_knot',
     ]);
+    // Hostile mobs saved by the pre-cap sessions (2000+ creepers around the player's base)
+    // restore through this path and bypass every spawn cap; they sit INSIDE the 128-block
+    // despawn radius, so distance rules never touch them and each tick pays ~60µs per mob
+    // of AI. Enforce vanilla's MONSTER cap on restores exactly like the spawner does.
+    let monstersRestored = 0;
 
     for (let dz = -r; dz <= r; dz++) {
       for (let dx = -r; dx <= r; dx++) {
@@ -2076,11 +2081,16 @@ export class Game {
         chunk.hadEntities = true;
         chunk.entities = [];
         for (const rec of records) {
+          const type = rec.type.replace(/^minecraft:/, '');
           if (restoreBudget <= 0) {
-            const type = rec.type.replace(/^minecraft:/, '');
             if (!savedKeep.has(type)) continue; // drop runaway passive animals for good
           } else {
             restoreBudget--;
+          }
+          if (!savedKeep.has(type)
+            && ENTITY_TYPES.get(type)?.getCategory() === MobCategory.MONSTER) {
+            if (monstersRestored >= 70) continue; // drop the rest of a saved monster hoard
+            monstersRestored++;
           }
           this.spawnSavedEntity(rec);
         }

@@ -25,14 +25,28 @@ export class FramePacer {
   private lastDelta = 1000 / 60;
   private lastInputAt = 0;
   private initialized = false;
+  /** Recent rAF deltas; the shortest one estimates the display period. */
+  private readonly deltaWindow: number[] = [];
 
   /** Called once per rendered frame before tick/render. Returns this frame's chunk budget (ms). */
   beginFrame(deltaMs: number): number {
     this.lastDelta = deltaMs;
-    if (deltaMs > 4 && deltaMs < 100) {
-      // Snap to the nearest common refresh and smooth it; rAF deltas are noisy by 1-2 ms.
-      const nearest = deltaMs > 22 ? 33.333 : deltaMs > 12 ? 16.667 : 8.333;
-      this.refresh += (nearest - this.refresh) * 0.05;
+    this.deltaWindow.push(deltaMs);
+    if (this.deltaWindow.length > 30) this.deltaWindow.shift();
+    // Estimate the display period from the SHORTEST recent delta, not an average: vsync
+    // gaps are the floor, while slow frames (entity tick stall, GC) only ever stretch
+    // deltas. An average let one stall-heavy stretch drag `refresh` from 60 Hz to 30 Hz,
+    // which inflated `target()`, the chunk budget and the adaptRenderScale decision all
+    // at once. The window also adapts when the window moves between monitors.
+    if (this.deltaWindow.length >= 8) {
+      let min = this.deltaWindow[0];
+      for (let i = 1; i < this.deltaWindow.length; i++) {
+        if (this.deltaWindow[i] < min) min = this.deltaWindow[i];
+      }
+      if (min > 4 && min < 100) {
+        const nearest = min > 22 ? 33.333 : min > 12 ? 16.667 : 8.333;
+        this.refresh += (nearest - this.refresh) * 0.1;
+      }
     }
     return this.budget();
   }

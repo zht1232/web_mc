@@ -11,8 +11,8 @@ import { capture, savePng, waitTicks } from './lib/stage.mjs';
 const args = process.argv.slice(2);
 const urlArg = args.indexOf('--url');
 const base = urlArg >= 0 ? args[urlArg + 1] : 'http://127.0.0.1:5174';
-const CX = -3435;
-const CZ = 146;
+const CX = 400;
+const CZ = -3949;
 
 const browser = await chromium.launch(launchOptions());
 const page = await (await browser.newContext({ viewport: { width: 1000, height: 700 } })).newPage();

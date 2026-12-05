@@ -228,11 +228,18 @@ export class DesertPyramidStructureGenerator {
     sandRandom.setSeed(BigInt(layout.sandSeed));
     let suspicious = 0;
     let wrote = false;
+    // Highest solid block per rotated footprint column, used to uncover the pyramid afterwards.
+    const tops = new Map<number, number>();
 
     const place = (state: number, lx: number, ly: number, lz: number): void => {
       const [x, y, z] = this.worldPos(layout, lx, ly, lz);
       if (x < minX || x > maxX || z < minZ || z > maxZ || y < this.minY || y >= this.maxY) return;
       access.set(x, y, z, this.orientedState(state, layout.orientation));
+      if (state !== air) {
+        const key = lz * SIDE + lx;
+        const top = tops.get(key);
+        if (top === undefined || y > top) tops.set(key, y);
+      }
       wrote = true;
     };
     const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, state: number, skipAir = false): void => {
@@ -422,6 +429,19 @@ export class DesertPyramidStructureGenerator {
     placeSand(roomX, roomY + 1, roomZ + 3); placeSand(roomX, roomY + 2, roomZ + 3);
     placeSand(roomX, roomY + 1, roomZ - 3); placeSand(roomX, roomY + 2, roomZ - 3);
     place(cut, roomX, roomY + 1, roomZ - 4); place(chiseled, roomX, -2, roomZ - 4);
+
+    // Uncover: the pyramid is anchored to the lowest ground of its footprint, so a dune can
+    // bury everything but the apex. Carve the terrain above each column's pyramid top so the
+    // whole stepped profile stays visible (the surrounding dune becomes a stepped pit).
+    for (const [key, top] of tops) {
+      const lx = key % SIDE, lz = Math.floor(key / SIDE);
+      const [x, , z] = this.worldPos(layout, lx, 0, lz);
+      if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
+      const terrainTop = this.firstFreeHeight(x, z) - 1;
+      for (let y = top + 1; y <= terrainTop && y < this.maxY; y++) {
+        if (access.get(x, y, z) !== 0) access.set(x, y, z, 0);
+      }
+    }
     return wrote;
   }
 }

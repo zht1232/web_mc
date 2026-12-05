@@ -215,6 +215,8 @@ export class NoiseChunkGenerator {
 
   /** heights of the chunks this generator produced, for getSurfaceHeight() */
   private readonly heightCache = new Map<number, Int16Array>();
+  /** first-solid heights per chunk, from the interpolated noise grid (WORLD_SURFACE_WG) */
+  private readonly surfaceColumnCache = new Map<number, Int16Array>();
 
   /** feature decoration pipeline; null when disabled for tests */
   private readonly featureGenerator: FeatureGenerator | null;
@@ -444,21 +446,17 @@ export class NoiseChunkGenerator {
 
   get seaLevelY(): number { return this.seaLevel; }
 
-  /** Fills one chunk: block states, biomes, surface rules and heightmaps. */
-  generateChunk(chunk: LevelChunk): void {
-    if (chunk.minY !== this.minY || chunk.height !== this.height) {
-      throw new Error(`chunk height ${chunk.minY}/${chunk.height} does not match the noise settings`);
-    }
-
-    const noiseChunk = new NoiseChunk(
+  /** Constructs the per-chunk interpolator grid. Caller must fillInterpolators()/release(). */
+  private createNoiseChunk(chunkX: number, chunkZ: number): NoiseChunk {
+    return new NoiseChunk(
       this.factory.interpolated,
       {
         minY: this.minY,
         height: this.height,
         cellWidth: this.cellWidth,
         cellHeight: this.cellHeight,
-        chunkX: chunk.x,
-        chunkZ: chunk.z,
+        chunkX,
+        chunkZ,
         aquifersEnabled: this.settings.aquifers_enabled,
         defaultBlock: this.defaultBlock,
         airAboveY: Math.max(this.seaLevel - 1, this.minY),
@@ -472,7 +470,15 @@ export class NoiseChunkGenerator {
       this.noiseChunkFactory,
       () => this.factory.resetCaches(),
     );
+  }
 
+  /** Fills one chunk: block states, biomes, surface rules and heightmaps. */
+  generateChunk(chunk: LevelChunk): void {
+    if (chunk.minY !== this.minY || chunk.height !== this.height) {
+      throw new Error(`chunk height ${chunk.minY}/${chunk.height} does not match the noise settings`);
+    }
+
+    const noiseChunk = this.createNoiseChunk(chunk.x, chunk.z);
     const access = new ChunkBlockAccess(chunk);
     noiseChunk.fillInterpolators();
     const wgHeight = this.fillBlocks(chunk, noiseChunk, access);
@@ -632,19 +638,75 @@ export class NoiseChunkGenerator {
   }
 
   /**
-   * EXACT deterministic surface height: walks the final density function top-down for the first
-   * solid block (what doFill would place). Independent of chunk generation order, so the
-   * structure step anchors pieces identically from any chunk — and unlike the preliminary
-   * estimate it matches the real terrain (the estimate was up to ~8 blocks off on slopes,
-   * which buried village pieces). Costs one density walk per column; VillageGenerator memoises.
+   * Exact deterministic WORLD_SURFACE_WG height: the top solid block the chunk generator would
+   * place at (x,z). Uses the same 4x8x4 interpolated noise grid and aquifer substitution as
+   * `fillBlocks` (vanilla `NoiseBasedChunkGenerator.getBaseColumn`), so structure anchors match
+   * the terrain that is actually generated. The plain density walk used before differed from
+   * the interpolated result by up to ~23 blocks on steep/cavey columns, which floated temples
+   * above the ground and sank pyramids/huts into it. One 16x16 heightmap is computed per chunk
+   * and reused (all generators memoise per column on top).
    */
   computeExactSurfaceHeight(x: number, z: number): number {
-    const ctx = { blockX: x, blockY: 0, blockZ: z };
-    for (let y = this.minY + this.height - 1; y >= this.minY; y--) {
-      ctx.blockY = y;
-      if (this.finalDensity.compute(ctx) > 0) return y;
+    const cx = x >> 4, cz = z >> 4;
+    const key = this.chunkKey(cx, cz);
+    let heights = this.surfaceColumnCache.get(key);
+    if (!heights) {
+      heights = this.computeColumnSurfaceHeights(cx, cz);
+      if (this.surfaceColumnCache.size >= 256) this.surfaceColumnCache.clear();
+      this.surfaceColumnCache.set(key, heights);
     }
-    return this.minY - 1;
+    return heights[((z & 15) << 4) | (x & 15)];
+  }
+
+  /** One 16x16 terrain heightmap from the interpolated noise grid (no structures/features). */
+  private computeColumnSurfaceHeights(chunkX: number, chunkZ: number): Int16Array {
+    const noiseChunk = this.createNoiseChunk(chunkX, chunkZ);
+    noiseChunk.fillInterpolators();
+    const heights = new Int16Array(256).fill(this.minY - 1);
+    const found = new Uint8Array(256);
+    let remaining = 256;
+    const ctx = noiseChunk.ctx;
+    const cellCountXZ = noiseChunk.cellCountXZ;
+    const cellCountY = noiseChunk.cellCountY;
+    const cellHeight = noiseChunk.cellHeight;
+    const cellWidth = noiseChunk.cellWidth;
+    const chunkMinX = chunkX * 16;
+    const chunkMinZ = chunkZ * 16;
+    for (let cellYIndex = cellCountY - 1; cellYIndex >= 0 && remaining > 0; cellYIndex--) {
+      const cellStartBlockY = (cellYIndex + noiseChunk.cellNoiseMinY) * cellHeight;
+      for (let cellXIndex = 0; cellXIndex < cellCountXZ; cellXIndex++) {
+        for (let cellZIndex = 0; cellZIndex < cellCountXZ; cellZIndex++) {
+          noiseChunk.beginCell(cellXIndex, cellYIndex, cellZIndex);
+          if (noiseChunk.trySkipAirCell(cellStartBlockY)) continue;
+          for (let yInCell = cellHeight - 1; yInCell >= 0; yInCell--) {
+            const blockY = cellStartBlockY + yInCell;
+            noiseChunk.updateY(yInCell / cellHeight);
+            for (let xInCell = 0; xInCell < cellWidth; xInCell++) {
+              const localX = cellXIndex * cellWidth + xInCell;
+              noiseChunk.updateX(xInCell / cellWidth);
+              for (let zInCell = 0; zInCell < cellWidth; zInCell++) {
+                const localZ = cellZIndex * cellWidth + zInCell;
+                const column = (localZ << 4) | localX;
+                if (found[column]) continue;
+                noiseChunk.updateZ(zInCell / cellWidth);
+                ctx.blockX = chunkMinX + localX;
+                ctx.blockY = blockY;
+                ctx.blockZ = chunkMinZ + localZ;
+                const density = noiseChunk.computeDensity();
+                const state = noiseChunk.computeState(density);
+                if (state !== this.airState && !this.mc.hasFluid(state)) {
+                  heights[column] = blockY;
+                  found[column] = 1;
+                  remaining--;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    noiseChunk.release();
+    return heights;
   }
 
   /**

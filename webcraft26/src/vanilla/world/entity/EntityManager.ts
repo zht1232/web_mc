@@ -409,21 +409,41 @@ export class EntityManager implements MobWorld {
     return !cat.isPersistent() || cat === MobCategory.MONSTER;
   }
 
+  /** Vanilla global MONSTER cap for the currently loaded chunk count. */
+  private monsterCap(): number {
+    return Math.max(70, Math.floor(
+      (MobCategory.MONSTER.getMaxInstancesPerChunk() * Math.max(1, this.activeChunks.size)) / MOB_CAP_CHUNKS,
+    ));
+  }
+
   /**
    * Hard live-entity budget (browser port). Persistent animals never despawn in vanilla,
    * so flying across a mushroom island piles up thousands of live mobs; every tick then
    * pays for the array walk and the world save grows without bound. Cull only throwaway
    * entities (far items/orbs and far untamed animals) in small batches so a frame never
    * stalls, and keep villagers/pets/named mobs/utility entities untouched.
+   *
+   * Hostile mobs are bounded separately by the vanilla global MONSTER cap: distance
+   * despawn only removes mobs BEYOND 128 blocks, so a hoard restored from a save inside
+   * that radius (pre-cap sessions saved thousands of creepers) would tick forever. The
+   * farthest monsters above the cap are removed exactly like vanilla's despawn would.
    */
   private cullExcess(): void {
-    const total = this.entities.length;
-    if (total <= ENTITY_BUDGET) return;
     const p = this.playerTarget;
     if (!p) return;
-    const removeBudget = Math.min(MAX_CULLS_PER_TICK, total - ENTITY_CULL_TARGET);
-    if (removeBudget <= 0) return;
     const px = p.x, py = p.y, pz = p.z;
+    let monsterCount = 0;
+    for (let i = 0; i < this.entities.length; i++) {
+      const e = this.entities[i];
+      if (e.removed || !(e instanceof Mob)) continue;
+      if (e.getCategory() === MobCategory.MONSTER) monsterCount++;
+    }
+    const monsterSurplus = monsterCount - this.monsterCap();
+    const total = this.entities.length;
+    if (total <= ENTITY_BUDGET && monsterSurplus <= 0) return;
+    const removeBudget = Math.min(MAX_CULLS_PER_TICK,
+      Math.max(monsterSurplus, total - ENTITY_CULL_TARGET));
+    if (removeBudget <= 0) return;
     // Farthest-first: a runaway population is usually packed around the player (saved chicken
     // farms / repeatedly generated passive mobs), so a fixed radius cannot bound it. Remove
     // the most distant throwaway entities first and never touch the 24-block pocket around
@@ -446,7 +466,8 @@ export class EntityManager implements MobWorld {
         const cat = e.getCategory();
         if (cat !== MobCategory.CREATURE && cat !== MobCategory.AMBIENT
           && cat !== MobCategory.WATER_CREATURE && cat !== MobCategory.WATER_AMBIENT
-          && cat !== MobCategory.UNDERGROUND_WATER_CREATURE && cat !== MobCategory.AXOLOTLS) continue;
+          && cat !== MobCategory.UNDERGROUND_WATER_CREATURE && cat !== MobCategory.AXOLOTLS
+          && cat !== MobCategory.MONSTER) continue;
         mobs.push(e); dists.push(d2);
       }
     }

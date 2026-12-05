@@ -28,6 +28,8 @@ interface RuinPiece {
   position: { x: number; y: number; z: number };
   rotation: number;
   integrity: number;
+  /** OceanRuinPiece.isLarge: selects chests/underwater_ruin_big vs _small. */
+  large: boolean;
 }
 
 export interface OceanRuinLayout {
@@ -178,7 +180,7 @@ export class OceanRuinStructureGenerator {
   ): void {
     const add = (name: string, integrity: number): void => {
       const template = this.templates.get(name);
-      if (template) pieces.push({ template, position: { ...position }, rotation, integrity });
+      if (template) pieces.push({ template, position: { ...position }, rotation, integrity, large });
     };
     const baseIntegrity = large ? 0.9 : 0.8;
     if (warm) {
@@ -272,6 +274,23 @@ export class OceanRuinStructureGenerator {
       const rotRandom = new LegacyRandomSource(positionSeed(x, y, z));
       if (rotRandom.nextFloat() > integrity) continue;
       access.set(x, y, z, rotateState(this.mc, this.stateCache, state, rotation));
+      wrote = true;
+    }
+    // OceanRuinPiece.handleDataMarker("chest"): loot the chest below the marker.
+    for (const marker of template.dataMarkers) {
+      if (marker.metadata !== 'chest') continue;
+      const [dx, dy, dz] = StructureTemplate.transform(marker.x, marker.y, marker.z, rotation);
+      const x = piece.position.x + dx;
+      const y = piece.position.y + dy - 1;
+      const z = piece.position.z + dz;
+      if (x < minX || x > maxX || z < minZ || z > maxZ || y < this.minY || y >= this.maxY) continue;
+      chunk.addBlockEntity(x & 15, y, z & 15, {
+        type: 'minecraft:chest',
+        data: {
+          lootTable: piece.large ? 'minecraft:chests/underwater_ruin_big' : 'minecraft:chests/underwater_ruin_small',
+          items: [],
+        },
+      });
       wrote = true;
     }
     return wrote;

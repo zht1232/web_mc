@@ -234,6 +234,19 @@ export class IglooStructureGenerator {
         wrote = true;
       }
     }
+    // IglooPiece.handleDataMarker: the "chest" marker loots the chest one block below it.
+    for (const marker of template.dataMarkers) {
+      if (marker.metadata !== 'chest') continue;
+      const [dx, dy, dz] = transformPivot(marker.x, marker.y, marker.z, rotation, pivot);
+      const x = piece.position.x + dx;
+      const y = piece.position.y + dy - 1;
+      const z = piece.position.z + dz;
+      if (x < minX || x > maxX || z < minZ || z > maxZ || y < this.minY || y >= this.maxY) continue;
+      chunk.addBlockEntity(x & 15, y, z & 15, {
+        type: 'minecraft:chest', data: { lootTable: 'minecraft:chests/igloo_chest', items: [] },
+      });
+      wrote = true;
+    }
     return wrote;
   }
 

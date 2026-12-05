@@ -224,6 +224,15 @@ export class JungleTempleStructureGenerator {
       }
       wrote = true;
     };
+    /** JungleTemplePiece.createChest: the main and hidden chests share chests/jungle_temple. */
+    const chest = (state: number, lx: number, ly: number, lz: number): void => {
+      place(state, lx, ly, lz);
+      const [x, y, z] = this.worldPos(layout, lx, ly, lz);
+      if (x < minX || x > maxX || z < minZ || z > maxZ || y < this.minY || y >= this.maxY) return;
+      chunk.addBlockEntity(x & 15, y, z & 15, {
+        type: 'minecraft:chest', data: { lootTable: 'minecraft:chests/jungle_temple', items: [] },
+      });
+    };
     const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, state: number): void => {
       for (let y = y0; y <= y1; y++) {
         for (let x = x0; x <= x1; x++) {
@@ -322,7 +331,7 @@ export class JungleTempleStructureGenerator {
     place(S('dispenser', { facing: 'west' }), 9, -2, 3);
     place(S('vine', { east: 'true', south: 'false', north: 'false', west: 'false', up: 'false' }), 8, -1, 3);
     place(S('vine', { east: 'true', south: 'false', north: 'false', west: 'false', up: 'false' }), 8, -2, 3);
-    place(S('chest', { facing: 'north', type: 'single', waterlogged: 'false' }), 8, -3, 3);
+    chest(S('chest', { facing: 'north', type: 'single', waterlogged: 'false' }), 8, -3, 3);
     place(mossy, 9, -3, 2); place(mossy, 8, -3, 1);
     place(mossy, 4, -3, 5); place(mossy, 5, -2, 5); place(mossy, 5, -1, 5);
     place(mossy, 6, -3, 5); place(mossy, 7, -2, 5); place(mossy, 7, -1, 5);
@@ -343,7 +352,7 @@ export class JungleTempleStructureGenerator {
     place(S('sticky_piston', { facing: 'west' }), 10, -2, 8);
     place(S('sticky_piston', { facing: 'west' }), 10, -1, 8);
     place(S('repeater', { facing: 'north', delay: '1', locked: 'false', powered: 'false' }), 10, -2, 10);
-    place(S('chest', { facing: 'north', type: 'single', waterlogged: 'false' }), 9, -3, 10);
+    chest(S('chest', { facing: 'north', type: 'single', waterlogged: 'false' }), 9, -3, 10);
 
     // Uncover: trim terrain that rises above the temple (average-height anchoring puts the
     // uphill side of a slope over the walls/roof).

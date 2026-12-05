@@ -100,13 +100,33 @@ function generate(id: number, cx: number, cz: number): void {
     });
   }
 
+  // Block entities written during generation (structure chest loot tables) must reach the
+  // main thread; without this they would be regenerated away on every chunk request.
+  const blockEntities: {
+    x: number; y: number; z: number; type: string; data: Record<string, unknown>;
+  }[] = [];
+  for (const [packed, rec] of chunk.blockEntities) {
+    const sectionY = packed >> 12;
+    const local = packed & 0xfff;
+    blockEntities.push({
+      x: local & 15,
+      y: sectionY * 16 + ((local >> 8) & 15),
+      z: (local >> 4) & 15,
+      type: rec.type,
+      data: rec.data,
+    });
+  }
+
   const genMs = performance.now() - started;
 
   // Transfer both buffers: the structured clone would copy ~200 KB per chunk, which at
   // several chunks per frame is exactly the kind of GC churn we are trying to avoid.
   // The arrays are freshly allocated per chunk, so detaching them here is harmless.
-  // Structure entities (villagers/animals) ride along as plain records.
-  ctx.postMessage({ type: 'chunk', id, cx, cz, states, biomes, entities: chunk.entities, genMs }, [
+  // Structure entities (villagers/animals) and block entities ride along as plain records.
+  ctx.postMessage({
+    type: 'chunk', id, cx, cz, states, biomes,
+    entities: chunk.entities, blockEntities, genMs,
+  }, [
     states.buffer,
     biomes.buffer,
   ]);

@@ -3465,6 +3465,8 @@ export class Game {
           this.blockContainers.set(`${blockName}@${partner.x},${partner.y},${partner.z}`, menu);
           this.restoreDoubleChest(blockName, pair, container);
         } else {
+          // Structure chests carry a loot table instead of items; fill on first open.
+          this.generateContainerLoot(blockName, x, y, z, container, 0);
           this.restoreBlockContainer(blockName, x, y, z, container);
         }
       }
@@ -3523,6 +3525,8 @@ export class Game {
     const halves = [pair[0], pair[1]];
     for (let h = 0; h < 2; h++) {
       const p = halves[h];
+      // Each half has its own loot table (a shipwreck can pair supply + treasure).
+      this.generateContainerLoot(name, p.x, p.y, p.z, container, h * 27);
       const chunk = this.level.getChunk(p.x >> 4, p.z >> 4);
       const rec = chunk?.getBlockEntity(p.x & 15, p.y, p.z & 15);
       if (!rec || rec.type.replace(/^minecraft:/, '') !== name) continue;
@@ -3559,6 +3563,50 @@ export class Game {
       const stack = this.stackFromData(raw);
       if (!stack.isEmpty()) container.setItem(slot, stack);
     }
+  }
+
+  /**
+   * RandomizableContainer / LootTable.fill: a structure chest stores only its loot table.
+   * The first time it is opened we roll the table into its 27 slots and persist the result so
+   * closing, reloading or re-opening never duplicates loot.
+   */
+  private generateContainerLoot(
+    name: string, x: number, y: number, z: number, container: Container, offset: number,
+  ): void {
+    const chunk = this.level.getChunk(x >> 4, z >> 4);
+    const rec = chunk?.getBlockEntity(x & 15, y, z & 15);
+    if (!chunk || !rec || rec.type.replace(/^minecraft:/, '') !== name) return;
+    const data = rec.data as { lootTable?: unknown; lootGenerated?: unknown; items?: unknown };
+    if (data.lootGenerated === true) return;
+    if (Array.isArray(data.items) && data.items.length > 0) return;
+    const table = typeof data.lootTable === 'string' ? data.lootTable : '';
+    if (!table) return;
+
+    const limit = Math.min(27, Math.max(0, container.getContainerSize() - offset));
+    const slots: number[] = [];
+    for (let i = 0; i < limit; i++) slots.push(offset + i);
+    // LootTable.fill: results land in random empty slots.
+    for (let i = slots.length - 1; i > 0; i--) {
+      const j = this.survival.random.nextInt(i + 1);
+      const tmp = slots[i]; slots[i] = slots[j]; slots[j] = tmp;
+    }
+    let next = 0;
+    for (const stack of this.survival.loot.getRandomItems(table)) {
+      while (next < slots.length && !container.getItem(slots[next]).isEmpty()) next++;
+      if (next >= slots.length) break;
+      container.setItem(slots[next], stack);
+      next++;
+    }
+
+    const items: ItemStackData[] = [];
+    for (let i = 0; i < limit; i++) {
+      const stack = container.getItem(offset + i);
+      if (!stack.isEmpty()) items.push(this.stackData(stack, i));
+    }
+    chunk.addBlockEntity(x & 15, y, z & 15, {
+      type: `minecraft:${name}`, data: { items, lootTable: table, lootGenerated: true },
+    });
+    chunk.dirtySections.add(y >> 4);
   }
 
   /** Writes a container's slots into its chunk block entity (same shape as the player save). */

@@ -3,8 +3,8 @@
 //   * a random rotation and one of the fixed ocean/beached template lists;
 //   * ocean wrecks are shifted to the mean OCEAN_FLOOR height of their footprint;
 //   * beached wrecks use the minimum WORLD_SURFACE height minus half the template height.
-// Templates use pivot (4,0,15), ignore air/structure blocks and keep their chests (loot tables
-// are not ported yet).
+// Templates use pivot (4,0,15), ignore air/structure blocks and keep their chests; the chest
+// below each data marker gets the vanilla `chests/shipwreck_*` table (generated on first open).
 
 import { MinecraftData } from '../../block/state/BlockState.js';
 import type { LevelChunk } from '../../chunk/LevelChunk.js';
@@ -15,6 +15,12 @@ import type { StructureJson, StructureSetJson, StructureWorldgenJson } from './j
 
 const SHIPWRECK_REACH = 3;
 const PIVOT: [number, number, number] = [4, 0, 15];
+/** ShipwreckPieces.MARKERS_TO_LOOT. */
+const MARKER_LOOT: Record<string, string> = {
+  supply_chest: 'minecraft:chests/shipwreck_supply',
+  treasure_chest: 'minecraft:chests/shipwreck_treasure',
+  map_chest: 'minecraft:chests/shipwreck_map',
+};
 const BEACHED = [
   'shipwreck/with_mast',
   'shipwreck/sideways_full', 'shipwreck/sideways_fronthalf', 'shipwreck/sideways_backhalf',
@@ -221,6 +227,20 @@ export class ShipwreckStructureGenerator {
       if (x < minX || x > maxX || z < minZ || z > maxZ || y < this.minY || y >= this.maxY) continue;
       state = rotateState(this.mc, this.stateCache, state, rotation);
       access.set(x, y, z, state);
+      wrote = true;
+    }
+    // ShipwreckPiece.handleDataMarker: mark the chest below each marker with its loot table.
+    for (const marker of template.dataMarkers) {
+      const lootTable = MARKER_LOOT[marker.metadata];
+      if (!lootTable) continue;
+      const [dx, dy, dz] = transformPivot(marker.x, marker.y, marker.z, rotation, PIVOT);
+      const x = piece.position.x + dx;
+      const y = piece.position.y + dy - 1;
+      const z = piece.position.z + dz;
+      if (x < minX || x > maxX || z < minZ || z > maxZ || y < this.minY || y >= this.maxY) continue;
+      chunk.addBlockEntity(x & 15, y, z & 15, {
+        type: 'minecraft:chest', data: { lootTable, items: [] },
+      });
       wrote = true;
     }
     return wrote;

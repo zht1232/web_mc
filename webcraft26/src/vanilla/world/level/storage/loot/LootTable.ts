@@ -3,10 +3,12 @@
 //         net.minecraft.world.level.storage.loot.functions.ApplyBonusCount (ore_drops)
 //         net.minecraft.world.level.storage.loot.predicates.* (match_tool / survives_explosion ...)
 //
-// Loads public/mc/loot.json. The generated `drops[]` is a fast path; when a
-// table is marked with a `fallback` (multiple_pools / block_state_property /
-// function_conditions / pool_conditions) or has no drops, the `raw` table is
-// interpreted by a minimal subset of the vanilla loot engine.
+// Loads public/mc/loot.json (block drops) and public/mc/chest_loot.json (structure
+// containers, evaluated by LootTable.getRandomItems when a chest is first opened).
+// The generated `drops[]` is a fast path; when a table is marked with a `fallback`
+// (multiple_pools / block_state_property / function_conditions / pool_conditions) or
+// has no drops, the `raw` table is interpreted by a minimal subset of the vanilla
+// loot engine. Chest tables always go through that raw interpreter.
 
 import { ItemStack } from '../../../item/ItemStack.js';
 import type { ItemRegistry } from '../../../item/Item.js';
@@ -61,14 +63,73 @@ function oreBonus(count: number, level: number, random: RandomSource): number {
   return count * (bonus + 1);
 }
 
+/** Context for container tables: no tool, no enchantments, never an explosion. */
+const CHEST_CONTEXT: LootContext = {
+  blockName: '', silkTouch: false, fortune: 0, hasCorrectTool: true,
+  requiresTool: false, exploded: false, tool: '',
+};
+
+/** The item ids behind a "#minecraft:foo" enchantment options tag (approximation). */
+const ENCHANTMENT_POOLS: Record<string, string[]> = {
+  sword: ['sharpness', 'smite', 'bane_of_arthropods', 'knockback', 'fire_aspect', 'looting', 'unbreaking'],
+  axe: ['sharpness', 'efficiency', 'unbreaking'],
+  pickaxe: ['efficiency', 'fortune', 'silk_touch', 'unbreaking'],
+  shovel: ['efficiency', 'fortune', 'silk_touch', 'unbreaking'],
+  hoe: ['efficiency', 'fortune', 'unbreaking'],
+  helmet: ['protection', 'fire_protection', 'blast_protection', 'projectile_protection', 'respiration', 'thorns', 'unbreaking'],
+  chestplate: ['protection', 'fire_protection', 'blast_protection', 'projectile_protection', 'thorns', 'unbreaking'],
+  leggings: ['protection', 'fire_protection', 'blast_protection', 'projectile_protection', 'swift_sneak', 'thorns', 'unbreaking'],
+  boots: ['protection', 'fire_protection', 'projectile_protection', 'feather_falling', 'depth_strider', 'soul_speed', 'thorns', 'unbreaking'],
+  bow: ['power', 'punch', 'flame', 'infinity', 'unbreaking'],
+  fishing_rod: ['luck_of_the_sea', 'lure', 'unbreaking'],
+  book: ['sharpness', 'efficiency', 'protection', 'fortune', 'silk_touch', 'unbreaking', 'power', 'mending'],
+};
+
+function enchantPoolFor(item: string): string[] {
+  if (item.endsWith('_helmet') || item === 'turtle_helmet') return ENCHANTMENT_POOLS.helmet;
+  if (item.endsWith('_chestplate') || item === 'elytra') return ENCHANTMENT_POOLS.chestplate;
+  if (item.endsWith('_leggings')) return ENCHANTMENT_POOLS.leggings;
+  if (item.endsWith('_boots')) return ENCHANTMENT_POOLS.boots;
+  if (item.endsWith('_sword')) return ENCHANTMENT_POOLS.sword;
+  if (item.endsWith('_axe')) return ENCHANTMENT_POOLS.axe;
+  if (item.endsWith('_pickaxe')) return ENCHANTMENT_POOLS.pickaxe;
+  if (item.endsWith('_shovel')) return ENCHANTMENT_POOLS.shovel;
+  if (item.endsWith('_hoe')) return ENCHANTMENT_POOLS.hoe;
+  if (item === 'bow' || item === 'crossbow') return ENCHANTMENT_POOLS.bow;
+  if (item === 'fishing_rod') return ENCHANTMENT_POOLS.fishing_rod;
+  return ENCHANTMENT_POOLS.book;
+}
+
+/** Flattens a component `{text}` / `{translate}` name into a display string. */
+function nameOf(raw: any): string {
+  if (typeof raw === 'string') return raw;
+  if (!raw || typeof raw !== 'object') return '';
+  if (typeof raw.text === 'string') return raw.text;
+  if (typeof raw.translate === 'string') return raw.translate;
+  return '';
+}
+
 export class LootTable implements LootTableApi {
   private readonly entries = new Map<string, LootEntry>();
+  /** `minecraft:chests/foo` -> raw table (also keyed without the namespace). */
+  private readonly chestTables = new Map<string, any>();
+  private readonly itemTags: Record<string, string[]>;
   readonly random: RandomSource;
   readonly registry: ItemRegistry;
 
-  constructor(json: any, registry: ItemRegistry, random: RandomSource) {
+  constructor(
+    json: any, registry: ItemRegistry, random: RandomSource,
+    chestJson?: any, itemTags?: Record<string, string[]>,
+  ) {
     this.registry = registry;
     this.random = random;
+    this.itemTags = itemTags ?? {};
+    if (chestJson && typeof chestJson === 'object') {
+      for (const key of Object.keys(chestJson)) {
+        this.chestTables.set(key, chestJson[key]);
+        this.chestTables.set(short(key), chestJson[key]);
+      }
+    }
     if (json && typeof json === 'object') {
       for (const key of Object.keys(json)) {
         const raw = json[key];
@@ -99,6 +160,21 @@ export class LootTable implements LootTableApi {
 
   hasTable(blockName: string): boolean { return this.entries.has(blockName) || this.entries.has(short(blockName)); }
   tableCount(): number { return this.entries.size / 2; }
+
+  hasChestTable(name: string): boolean {
+    return this.chestTables.has(name) || this.chestTables.has(short(name));
+  }
+
+  /**
+   * LootTable.getRandomItems for a container table (`minecraft:chests/...`). Called once,
+   * when a chest is first opened; the results are then stored in its block entity.
+   */
+  getRandomItems(tableName: string): ItemStack[] {
+    const raw = this.chestTables.get(tableName) ?? this.chestTables.get(short(tableName))
+      ?? this.chestTables.get(`minecraft:${short(tableName)}`);
+    if (!raw) return [];
+    return this.evalRaw(raw, CHEST_CONTEXT, [], 0);
+  }
 
   /** LootTable.getRandomItems for one block state. */
   getDrops(blockName: string, ctx: LootContext): ItemStack[] {
@@ -139,8 +215,7 @@ export class LootTable implements LootTableApi {
 
   // ---- raw fallback interpreter (minimal subset) --------------------------
 
-  private evalRaw(raw: any, ctx: LootContext): ItemStack[] {
-    const out: ItemStack[] = [];
+  private evalRaw(raw: any, ctx: LootContext, out: ItemStack[] = [], depth = 0): ItemStack[] {
     if (!raw || !Array.isArray(raw.pools)) return out;
     for (const pool of raw.pools) {
       if (pool.conditions && !this.evalConditions(pool.conditions, ctx)) continue;
@@ -149,7 +224,7 @@ export class LootTable implements LootTableApi {
         const entries = pool.entries;
         if (!Array.isArray(entries) || entries.length === 0) continue;
         const chosen = this.pickWeighted(entries, ctx);
-        if (chosen) this.evalEntry(chosen, ctx, out);
+        if (chosen) this.evalEntry(chosen, ctx, out, depth);
       }
     }
     return out;
@@ -168,7 +243,7 @@ export class LootTable implements LootTableApi {
     return entries[entries.length - 1] ?? null;
   }
 
-  private evalEntry(entry: any, ctx: LootContext, out: ItemStack[]): void {
+  private evalEntry(entry: any, ctx: LootContext, out: ItemStack[], depth = 0): void {
     if (!entry || (entry.conditions && !this.evalConditions(entry.conditions, ctx))) return;
     const type = String(entry.type ?? '');
     if (type === 'minecraft:item') {
@@ -177,19 +252,37 @@ export class LootTable implements LootTableApi {
       if (stack.isEmpty()) return;
       this.applyFunctions(entry.functions, stack, ctx);
       if (!stack.isEmpty() && stack.getCount() > 0) out.push(stack);
+    } else if (type === 'minecraft:tag') {
+      // 1.21+ tag entry: expand=true adds every item, expand=false picks one at random.
+      const tag = String(entry.name ?? '').replace(/^#/, '');
+      const ids = this.itemTags[tag] ?? this.itemTags[`minecraft:${short(tag)}`] ?? [];
+      if (ids.length === 0) return;
+      const chosen = entry.expand === false ? [ids[this.random.nextInt(ids.length)]] : ids;
+      for (const id of chosen) {
+        const stack = ItemStack.fromName(this.registry, short(String(id)), 1);
+        if (stack.isEmpty()) continue;
+        this.applyFunctions(entry.functions, stack, ctx);
+        if (!stack.isEmpty() && stack.getCount() > 0) out.push(stack);
+      }
+    } else if (type === 'minecraft:loot_table') {
+      // Nested table reference (trial chamber rewards). Guard against cycles.
+      if (depth >= 8) return;
+      const ref = String(entry.value ?? entry.name ?? '');
+      const raw = this.chestTables.get(ref) ?? this.chestTables.get(short(ref));
+      if (raw) this.evalRaw(raw, ctx, out, depth + 1);
     } else if (type === 'minecraft:alternatives') {
       for (const child of (entry.children ?? [])) {
-        if (!child.conditions || this.evalConditions(child.conditions, ctx)) { this.evalEntry(child, ctx, out); break; }
+        if (!child.conditions || this.evalConditions(child.conditions, ctx)) { this.evalEntry(child, ctx, out, depth); break; }
       }
     } else if (type === 'minecraft:group') {
-      for (const child of (entry.children ?? [])) this.evalEntry(child, ctx, out);
+      for (const child of (entry.children ?? [])) this.evalEntry(child, ctx, out, depth);
     } else if (type === 'minecraft:sequence') {
       for (const child of (entry.children ?? [])) {
         if (child.conditions && !this.evalConditions(child.conditions, ctx)) break;
-        this.evalEntry(child, ctx, out);
+        this.evalEntry(child, ctx, out, depth);
       }
     }
-    // minecraft:tag / dynamic / loot_table / empty: intentionally not expanded.
+    // minecraft:empty / dynamic (sherds, banners, player heads) yield nothing here.
   }
 
   private applyFunctions(functions: any, stack: ItemStack, ctx: LootContext): void {
@@ -228,10 +321,64 @@ export class LootTable implements LootTableApi {
         }
       } else if (fn === 'minecraft:explosion_decay' && ctx.exploded) {
         if (this.random.nextFloat() < 0.5) stack.setCount(0);
+      } else if (fn === 'minecraft:set_damage') {
+        const max = stack.getMaxDamage();
+        if (max > 0) {
+          const fraction = this.rollFloat(f.damage, 1);
+          stack.setDamageValue(Math.floor((1 - Math.max(0, Math.min(1, fraction))) * max));
+        }
+      } else if (fn === 'minecraft:set_name') {
+        const name = nameOf(f.name);
+        if (name) stack.components.customName = name;
+      } else if (fn === 'minecraft:set_potion') {
+        const id = short(String(f.id ?? ''));
+        if (id) stack.components.potion = id;
+      } else if (fn === 'minecraft:enchant_randomly') {
+        this.applyRandomEnchantments(stack, 1);
+      } else if (fn === 'minecraft:enchant_with_levels') {
+        const level = this.rollCount(f.levels, 1);
+        this.applyRandomEnchantments(stack, level);
+      } else if (fn === 'minecraft:set_enchantments') {
+        const map = f.enchantments;
+        if (map && typeof map === 'object') {
+          const out = stack.components.enchantments ?? {};
+          for (const key of Object.keys(map)) {
+            const level = typeof map[key] === 'number' ? map[key] : this.rollCount(map[key], 1);
+            if (level > 0) out[short(key)] = level;
+          }
+          stack.components.enchantments = out;
+        }
       }
-      // set_damage / enchant / copy_* / set_components / set_name: no-op subset.
+      // exploration_map / set_stew_effect / set_instrument / copy_*: no-op subset.
     }
     stack.limitSize(stack.getMaxStackSize());
+  }
+
+  private rollFloat(spec: any, fallback: number): number {
+    if (typeof spec === 'number') return spec;
+    if (spec && typeof spec === 'object') {
+      const min = Number(spec.min ?? 0);
+      const max = Number(spec.max ?? min);
+      return max <= min ? min : min + this.random.nextFloat() * (max - min);
+    }
+    return fallback;
+  }
+
+  /** EnchantmentHelper.enchantItem approximation (no registry data in the browser pack). */
+  private applyRandomEnchantments(stack: ItemStack, level: number): void {
+    const item = stack.item?.name ?? '';
+    // A book can carry any enchantment; gear only gets its own pool.
+    const pool = item === 'book' || item === 'enchanted_book'
+      ? ENCHANTMENT_POOLS.book : enchantPoolFor(item);
+    if (pool.length === 0) return;
+    const count = Math.max(1, Math.min(3, 1 + Math.floor(level / 15)));
+    const out = stack.components.enchantments ?? {};
+    for (let i = 0; i < count; i++) {
+      const id = pool[this.random.nextInt(pool.length)];
+      const maxLevel = level >= 30 ? 3 : level >= 15 ? 2 : 1;
+      out[id] = Math.max(out[id] ?? 0, 1 + this.random.nextInt(maxLevel));
+    }
+    stack.components.enchantments = out;
   }
 
   private rollCount(spec: any, fallback: number): number {

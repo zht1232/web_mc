@@ -168,6 +168,16 @@ export interface StructureEntityInfo {
   nbt: CompoundTag;
 }
 
+/**
+ * A `structure_block` with mode DATA inside a template (vanilla data marker). Structure
+ * pieces turn these into chest loot / entities after the template is placed; the marker
+ * block itself is not placed.
+ */
+export interface StructureDataMarker {
+  x: number; y: number; z: number;
+  metadata: string;
+}
+
 export interface PlacedJigsaw {
   /** world position after the piece position offset */
   x: number; y: number; z: number;
@@ -193,6 +203,8 @@ export class StructureTemplate {
   readonly jigsaws: JigsawBlock[];
   /** villages/animals stored with the template (vanilla `entities`) */
   readonly entities: StructureEntityInfo[];
+  /** vanilla data markers (`structure_block` mode DATA, e.g. chest loot markers) */
+  readonly dataMarkers: StructureDataMarker[];
   /** per rotation: rotated local column (dx,dz) -> lowest block local y */
   private lowestColumns: Map<string, number>[] | null = null;
 
@@ -205,6 +217,7 @@ export class StructureTemplate {
     entities: StructureEntityInfo[] = [],
     paletteAir: boolean[] = [],
     palettes?: number[][],
+    dataMarkers: StructureDataMarker[] = [],
   ) {
     this.size = size;
     this.blocks = blocks;
@@ -213,6 +226,7 @@ export class StructureTemplate {
     this.jigsaws = jigsaws;
     this.entities = entities;
     this.paletteAir = paletteAir;
+    this.dataMarkers = dataMarkers;
   }
 
   static fromNbt(name: string, tag: CompoundTag, mc: MinecraftData): StructureTemplate {
@@ -268,6 +282,7 @@ export class StructureTemplate {
 
     const blocks: StructureBlock[] = [];
     const jigsaws: JigsawBlock[] = [];
+    const dataMarkers: StructureDataMarker[] = [];
     for (let i = 0; i < blocksTag.size(); i++) {
       const block = blocksTag.getCompound(i);
       if (!block) continue;
@@ -298,6 +313,13 @@ export class StructureTemplate {
           finalState: nbt?.getString('final_state') ?? DEFAULT_JIGSAW.finalState,
         };
         jigsaws.push({ x, y, z, palette, ...blockRecord.nbt });
+      } else if (paletteInfo[palette].name === 'structure_block') {
+        // TemplateStructurePiece.postProcess: structure_block with mode DATA -> data marker.
+        const markerNbt = block.getCompound('nbt');
+        const metadata = markerNbt?.getString('metadata') ?? '';
+        if (markerNbt?.getString('mode') === 'DATA' && metadata) {
+          dataMarkers.push({ x, y, z, metadata });
+        }
       }
       blocks.push(blockRecord);
     }
@@ -318,7 +340,9 @@ export class StructureTemplate {
         });
       }
     }
-    return new StructureTemplate(name, size, blocks, paletteStates, jigsaws, entities, paletteAir, palettes);
+    return new StructureTemplate(
+      name, size, blocks, paletteStates, jigsaws, entities, paletteAir, palettes, dataMarkers,
+    );
   }
 
   /** [x, z] footprint after a rotation (Vanilla StructureTemplate.getSize). */

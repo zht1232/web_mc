@@ -242,6 +242,15 @@ export class DesertPyramidStructureGenerator {
       }
       wrote = true;
     };
+    /** DesertPyramidPiece.createChest: all four treasure-room chests use chests/desert_pyramid. */
+    const chest = (state: number, lx: number, ly: number, lz: number): void => {
+      place(state, lx, ly, lz);
+      const [x, y, z] = this.worldPos(layout, lx, ly, lz);
+      if (x < minX || x > maxX || z < minZ || z > maxZ || y < this.minY || y >= this.maxY) return;
+      chunk.addBlockEntity(x & 15, y, z & 15, {
+        type: 'minecraft:chest', data: { lootTable: 'minecraft:chests/desert_pyramid', items: [] },
+      });
+    };
     const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, state: number, skipAir = false): void => {
       for (let y = y0; y <= y1; y++) {
         for (let x = x0; x <= x1; x++) {
@@ -384,9 +393,9 @@ export class DesertPyramidStructureGenerator {
       const wz = wall === 'north' ? 7 : wall === 'south' ? 13 : z;
       place(chiseled, wx, -10, wz); place(cut, wx, -11, wz);
     }
-    // Four chests (loot tables are not ported; empty chests remain).
+    // Four treasure chests.
     for (const [dx, dz, facing] of [[0, -2, 'south'], [2, 0, 'west'], [0, 2, 'north'], [-2, 0, 'east']] as [number, number, string][]) {
-      place(S('chest', { facing, type: 'single', waterlogged: 'false' }), 10 + dx, -11, 10 + dz);
+      chest(S('chest', { facing, type: 'single', waterlogged: 'false' }), 10 + dx, -11, 10 + dz);
     }
 
     // Cellar (stairs + sand-filled room with a collapsed roof).

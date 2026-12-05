@@ -73,6 +73,7 @@ node scripts/test-explosion.mjs               # 爆炸：射线弹坑/抗性/掉
 node scripts/test-combat.mjs                   # 近战/弓：蓄力曲线/材质伤害/战斗附魔/暴击/横扫/耐久/箭附魔 36 项
 node scripts/test-shield-offhand.mjs          # 盾牌+副手：F 交换/正面挡伤/耐久/斧破盾/第一人称左手 19 项
 node scripts/test-ladder-pearl.mjs            # 攀爬+末影珍珠：上/下/悬停/静止、传送/伤害/冷却 12 项
+node scripts/test-structure-loot.mjs          # 结构箱子战利品：7 张表掷取/首次开箱/重开不重复/双箱/雪屋 marker 11 项
 node scripts/test-icons.mjs                   # 物品图标
 node scripts/test-taa.mjs                     # TAA
 npx tsx scripts/test-mesher.mts               # 区块网格 64 项
@@ -189,12 +190,12 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
 | 树木/花草/矿/湖/甘蔗等 feature | ✅ | `features/` 22 种 |
 | 村庄 | ✅ | 2026-11-29：原版 **jigsaw 管线**移植（structure set 随机分布 + 5 种村庄按权重抽取 + template pool/processor/BFS 拼装），城镇中心/街道/房屋/农田/广场全部来自 jar 内 478 个 NBT；模板缺失时回退程序化村庄。结构自带实体（村民/僵尸村民/猫/铁傀儡/牛羊猪）与 feature 装饰（橡树/云杉/金合欢、花丛、干草堆/西瓜/南瓜/冰/雪/仙人掌）已物化并随区块存档；WORLD_SURFACE_WG 改用精确密度扫描，修掉快速近似把整段街道埋进山体的问题 |
 | 掠夺者前哨站 / 小径遗迹 | ⚠️ | 2026-11-29：jigsaw 生成器推广到主世界全部已接入结构 set（村庄 + 前哨站 + 小径遗迹），资源包递归提取 573 模板（912 KB）。前哨站生成瞭望塔/平台/帐篷/笼子（笼内铁傀儡实体），小径遗迹生成泥砖/陶瓦/砂砾废墟；非 legacy 元素开始放置空气方块以挖空地形。缺口：前哨站不生成掠夺者（缺 `PillagerOutpostStructure.afterPlace` 与掠夺者 AI/弩），小径遗迹的 `bury` 地形埋藏与考古战利品未实现 |
-| 雪屋 | ⚠️ | 2026-11-29：`minecraft:igloo` + `IglooPieces` 移植——structure set 随机分布、随机旋转、50% 概率生成 4–11 段梯子竖井与地下实验室；每个 piece 按原版把入口列投影到 WORLD_SURFACE_WG；顶部模板（雪块/冰/红床）与地下室（石砖/苔石砖/梯子）均来自 jar 内 `igloo/top|middle|bottom`，实验室的村民+僵尸村民实体随区块存档。缺口：地下室箱子战利品未接（模板箱子为空） |
+| 雪屋 | ✅ | 2026-11-29：`minecraft:igloo` + `IglooPieces` 移植——structure set 随机分布、随机旋转、50% 概率生成 4–11 段梯子竖井与地下实验室；每个 piece 按原版把入口列投影到 WORLD_SURFACE_WG；顶部模板（雪块/冰/红床）与地下室（石砖/苔石砖/梯子）均来自 jar 内 `igloo/top|middle|bottom`，实验室的村民+僵尸村民实体随区块存档。2026-12-05：模板 `chest` data marker 把 `chests/igloo_chest` 写到下方箱子，首次打开生成战利品 |
 | 女巫小屋 | ✅ | 2026-11-29：`minecraft:swamp_hut` + `SwampHutPiece` 过程式移植——structure set 随机分布（spacing 32 / salt 14357620）+ 沼泽群系校验；按原版 7x7x9 小木屋逐方块生成云杉木板/原木柱/栅栏/楼梯屋顶/花盆红蘑菇/工作台/炼药锅，N/E/S/W 朝向使用原版 `getWorldX/Z` 与 mirror/rotation；地板高度取 7x9 足迹的平均 WORLD_SURFACE（水下按海平面）；女巫 + 黑猫写入区块实体记录。 |
-| 沉船 | ⚠️ | 2026-11-29：`minecraft:shipwreck` / `shipwreck_beached` 移植——1:1 权重、随机旋转、20 种船体模板，海上沉船按足迹平均 OCEAN_FLOOR 高度、搁浅船按最小 WORLD_SURFACE − 半高；模板 pivot (4,0,15)，忽略空气与结构方块。`StructureTemplate` 新增多 `palettes` 支持（沉船按木材类型有 8 套调色板，按 piece 位置稳定哈希选取）。缺口：箱子战利品表未接（3 个空箱） |
-| 沙漠神殿 | ⚠️ | 2026-11-29：`minecraft:desert_pyramid` + `DesertPyramidPiece` 过程式移植——21×21 砂岩金字塔、四角橙色陶瓦/切制砂岩装饰、隐藏宝藏室的 3×3 TNT 陷阱与 4 个箱子、楼梯与地下密室（沙堆 + 塌陷屋顶 + 可疑沙）；按足迹最低地表锚定，N/E/S/W 朝向使用原版 mirror/rotation。缺口：箱子战利品/考古战利品未接（空箱），极端沙丘地形可能半埋（原版同样按最低地表锚定） |
-| 丛林神庙 | ⚠️ | 2026-11-29：`minecraft:jungle_pyramid` + `JungleTemplePiece` 过程式移植——12×15 圆石/苔石（40%/60% 选择器）神庙、楼梯、拌线钩+拌线+发射器陷阱、隐藏活塞/拉杆/中继器密室与 2 个箱子；平均地表锚定 + 原版朝向。缺口：箱子/发射器战利品未接（空箱/空发射器），发射器不会实际发射箭（无发射器行为） |
-| 海底废墟 | ⚠️ | 2026-11-29：`minecraft:ocean_ruins` + `OceanRuinPieces` 移植——structure set 随机分布（spacing 20 / separation 8 / salt 14357621）+ 冷/暖群系 1:1 加权 + `has_structure/ocean_ruin_cold|warm` 标签校验；48 种 `underwater_ruin/*` 模板（warm/brick/cracked/mossy 与 big_*），30% 概率升级为大废墟并按 0.9 概率生成 4–8 个簇，簇 piece 不交叠 parent bbox；高度取 OCEAN_FLOOR（旋转足迹最低地板 +1）；`BlockRotProcessor` 按 piece 位置种子逐方块腐蚀（integrity），跳过空气与 `structure_block` 标记。缺口：箱子战利品表未接（空箱），不生成溺尸标记 |
+| 沉船 | ⚠️ | 2026-11-29：`minecraft:shipwreck` / `shipwreck_beached` 移植——1:1 权重、随机旋转、20 种船体模板，海上沉船按足迹平均 OCEAN_FLOOR 高度、搁浅船按最小 WORLD_SURFACE − 半高；模板 pivot (4,0,15)，忽略空气与结构方块。`StructureTemplate` 新增多 `palettes` 支持（沉船按木材类型有 8 套调色板，按 piece 位置稳定哈希选取）。2026-12-05：`supply_chest`/`treasure_chest`/`map_chest` data marker 分别接 `chests/shipwreck_supply|treasure|map`，首次打开生成。剩余缺口：藏宝图只生成带名字的地图物品（`exploration_map` 未实现真实结构定位） |
+| 沙漠神殿 | ⚠️ | 2026-11-29：`minecraft:desert_pyramid` + `DesertPyramidPiece` 过程式移植——21×21 砂岩金字塔、四角橙色陶瓦/切制砂岩装饰、隐藏宝藏室的 3×3 TNT 陷阱与 4 个箱子、楼梯与地下密室（沙堆 + 塌陷屋顶 + 可疑沙）；按足迹最低地表锚定，N/E/S/W 朝向使用原版 mirror/rotation。2026-12-05：4 个宝藏室箱子接 `chests/desert_pyramid`，首次打开生成。剩余缺口：考古战利品未接；极端沙丘地形可能半埋（原版同样按最低地表锚定） |
+| 丛林神庙 | ⚠️ | 2026-11-29：`minecraft:jungle_pyramid` + `JungleTemplePiece` 过程式移植——12×15 圆石/苔石（40%/60% 选择器）神庙、楼梯、拌线钩+拌线+发射器陷阱、隐藏活塞/拉杆/中继器密室与 2 个箱子；平均地表锚定 + 原版朝向。2026-12-05：2 个箱子接 `chests/jungle_temple`，首次打开生成。剩余缺口：发射器战利品未接且发射器不会实际发射箭（无发射器行为） |
+| 海底废墟 | ⚠️ | 2026-11-29：`minecraft:ocean_ruins` + `OceanRuinPieces` 移植——structure set 随机分布（spacing 20 / separation 8 / salt 14357621）+ 冷/暖群系 1:1 加权 + `has_structure/ocean_ruin_cold|warm` 标签校验；48 种 `underwater_ruin/*` 模板（warm/brick/cracked/mossy 与 big_*），30% 概率升级为大废墟并按 0.9 概率生成 4–8 个簇，簇 piece 不交叠 parent bbox；高度取 OCEAN_FLOOR（旋转足迹最低地板 +1）；`BlockRotProcessor` 按 piece 位置种子逐方块腐蚀（integrity），跳过空气与 `structure_block` 标记。2026-12-05：`chest` data marker 按大/小废墟接 `chests/underwater_ruin_big|small`，首次打开生成。剩余缺口：不生成溺尸标记 |
 | 下界/末地/要塞/矿洞 | ❌ | 只有主世界 |
 | 存档 | ✅ | IndexedDB 自定义分块存储；支持 `.mca` 区域导入/导出 |
 | 存档写入安全 | ✅ | 2026-11-28 修审阅 P1：批量写入成功后才清除脏标记/登记已保存（失败批次下次重试，写入期间新增的 section 保持脏）；未激活区块不再被空实体列表覆盖；玩家存档覆盖 0–42 槽（盔甲/副手/鞍）；流浪商人报价与使用次数写入区块记录；村民/驯服宠物改为世界级快照（卸载前快照、回载时重生、死亡时清除），离开区块再保存不再丢失 |
@@ -1208,6 +1209,33 @@ node scripts/test-village-structures.mjs      # 浏览器：jigsaw 生成器 + w
   锁定 20 tick 冻结后恢复、比较器 1→0、保存重载内容/朝向/比较器恢复、
   破坏掉落 3 钻石、放置朝向 west/down），回归 `test-container-persistence`
   8/8、`test-redstone` 28/28；`tsc` 0。
+
+### 结构箱子战利品表（2026-12-05）
+
+- 数据：`build-worldgen-data.mjs` 新增 `buildChestLoot()`，把
+  `loot_table/chests/**`（56 张表，含 trial_chambers/village 子目录）按
+  `minecraft:chests/...` 原样打包到 `public/mc/chest_loot.json`；方块掉落
+  `loot.json` 不动。
+- 运行时 `LootTable`：新增 `hasChestTable` / `getRandomItems(name)`（无工具、
+  无附魔的箱子上下文）；raw 解释器补齐 `minecraft:tag`（expand/单抽）、嵌套
+  `minecraft:loot_table`（防环）、`set_count/set_damage/set_name/set_potion/
+  enchant_randomly/enchant_with_levels/set_enchantments`。附魔使用按物品类别
+  的近似池（浏览器资源包无 enchantment 注册表），并注明是近似。
+- 结构：`StructureTemplate` 解析 `structure_block` mode DATA 的 `metadata`
+  为 `dataMarkers`；雪屋/沉船/海底废墟按原版 data marker 把战利品表写到
+  marker 下方箱子，沙漠神殿 4 箱、丛林神庙 2 箱在生成时写记录。矿井没有
+  生成器，`chests/abandoned_mineshaft` 仅打包备用。
+- 区块 worker：`blockEntities` 随 chunk 消息回传并在 `applyFinished` 写回
+  （此前 worker 生成的方块实体会在应用时丢失）。
+- 开箱：`Game.generateContainerLoot` 在首次打开时检测
+  `lootTable && !lootGenerated && 无 items`，掷表填入随机空槽，写回
+  `{items, lootTable, lootGenerated:true}`；双箱两半各掷各的表。已有物品
+  的旧记录不覆盖。
+- 验证：`test-structure-loot` **11/11**（7 张表各 25 次均非空且无非法堆叠、
+  首次开箱填充并持久化、丢缓存重开不重复、无表箱子保持空、已有物品不覆盖、
+  双箱两半分别生成、雪屋 data marker 经 worker 存活）；回归
+  `test-container-persistence` 8/8、`test-double-chest` 11/11、雪屋 6/6、
+  沉船 5/5、沙漠神殿 7/7、丛林神庙 6/6、海底废墟 4/4；`tsc` 0。
 
 
 

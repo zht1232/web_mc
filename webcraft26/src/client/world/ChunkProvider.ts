@@ -38,11 +38,19 @@ interface Job {
   priority: number;
 }
 
+/** A block entity produced by a worker (coordinates are local to the chunk). */
+export interface SavedBlockEntity {
+  x: number; y: number; z: number;
+  type: string;
+  data: Record<string, unknown>;
+}
+
 interface FinishedChunk {
   job: Job;
   states: Uint16Array;
   biomes: Uint8Array | null;
   entities: SavedChunkEntity[];
+  blockEntities: SavedBlockEntity[];
   genMs: number;
 }
 
@@ -50,7 +58,8 @@ type WorkerOut =
   | { type: 'ready' }
   | {
     type: 'chunk'; id: number; cx: number; cz: number;
-    states: Uint16Array; biomes?: Uint8Array; entities?: SavedChunkEntity[]; genMs?: number;
+    states: Uint16Array; biomes?: Uint8Array; entities?: SavedChunkEntity[];
+    blockEntities?: SavedBlockEntity[]; genMs?: number;
   }
   | { type: 'error'; id: number; message: string; stack?: string };
 
@@ -226,6 +235,7 @@ export class ChunkProvider {
             states: msg.states,
             biomes: msg.biomes ?? null,
             entities: msg.entities ?? [],
+            blockEntities: msg.blockEntities ?? [],
             genMs: msg.genMs ?? 0,
           });
         }
@@ -386,6 +396,10 @@ export class ChunkProvider {
     if (item.entities.length > 0) {
       chunk.entities = item.entities;
       chunk.hadEntities = true;
+    }
+    // Structure chest loot markers created during worker-side generation.
+    for (const rec of item.blockEntities) {
+      chunk.addBlockEntity(rec.x, rec.y, rec.z, { type: rec.type, data: rec.data });
     }
 
     // addChunk runs the light engine; that (not the palette copy) is most of the apply cost

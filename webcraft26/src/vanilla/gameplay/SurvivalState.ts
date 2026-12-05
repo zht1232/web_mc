@@ -39,6 +39,8 @@ export interface WorldData {
   recipes?: unknown;
   /** loot.json. */
   loot?: unknown;
+  /** chest_loot.json (structure container tables). */
+  chestLoot?: unknown;
   /** en_us.json. */
   lang?: unknown;
 }
@@ -49,13 +51,14 @@ export function getWorldData(): WorldData { return WORLD_DATA; }
 
 /** Browser loader for the main agent (fetch-based). */
 export async function loadWorldData(base = '/mc'): Promise<WorldData> {
-  const [tags, recipes, loot] = await Promise.all([
+  const [tags, recipes, loot, chestLoot] = await Promise.all([
     fetch(`${base}/tags.json`).then((r) => r.json()).catch(() => ({})),
     fetch(`${base}/recipes.json`).then((r) => r.json()).catch(() => ({})),
     fetch(`${base}/loot.json`).then((r) => r.json()).catch(() => ({})),
+    fetch(`${base}/chest_loot.json`).then((r) => r.json()).catch(() => ({})),
   ]);
   const lang = await fetch(`${base}/lang/en_us.json`).then((r) => r.json()).catch(() => ({}));
-  const data: WorldData = { tags, recipes, loot, lang };
+  const data: WorldData = { tags, recipes, loot, chestLoot, lang };
   setWorldData(data);
   return data;
 }
@@ -195,7 +198,10 @@ export class SurvivalState implements FoodTickPlayer, MenuPlayer {
     this.random = new XoroshiroRandomSource(seed);
     this.registry = ItemRegistry.fromMinecraftData(mc, d.tags ?? {});
     this.recipeManager = new RecipeManager(d.recipes ?? {}, this.registry);
-    this.loot = new LootTable(d.loot ?? {}, this.registry, this.random);
+    const tagData = (d.tags ?? {}) as { item?: Record<string, string[]> };
+    this.loot = new LootTable(
+      d.loot ?? {}, this.registry, this.random, d.chestLoot ?? {}, tagData.item ?? {},
+    );
     this.inventory = new PlayerInventory(mc, this.registry);
     this.breaking = new BlockBreaking(mc);
     this.creativeInventory = new CreativeInventory(this.registry, (d.lang ?? {}) as Record<string, string>);

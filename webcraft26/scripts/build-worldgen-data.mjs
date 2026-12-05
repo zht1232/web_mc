@@ -679,6 +679,21 @@ function buildLoot(blockTags, itemTags) {
   return { loot: sortedByKey(loot), fallbacks, reasons, toolRequired: requiresTool.size, fromCode: codeRequiresTool.size };
 }
 
+/**
+ * Structure container loot (`data/minecraft/loot_table/chests/**`), keyed by the full
+ * `minecraft:chests/...` id. Unlike block drops these tables are evaluated at runtime when a
+ * container is first opened, so the raw pools are shipped verbatim.
+ */
+function buildChestLoot() {
+  const loot = {};
+  const root = path.join(DATA, 'loot_table', 'chests');
+  for (const rel of listJsonFiles(root)) {
+    // ids are relative to loot_table/, so the folder name is part of the key.
+    loot[`${NAMESPACE}:chests/${rel.replace(/\.json$/, '')}`] = readJson(path.join(root, rel));
+  }
+  return sortedByKey(loot);
+}
+
 // ---------------------------------------------------------------------------
 // 5. lang
 // ---------------------------------------------------------------------------
@@ -736,6 +751,7 @@ function main() {
   const tags = buildTags();
   const recipes = buildRecipes(tags.tags.item ?? {});
   const loot = buildLoot(tags.tags.block ?? {}, tags.tags.item ?? {});
+  const chestLoot = buildChestLoot();
   const lang = copyLang();
 
   const sizes = [
@@ -743,6 +759,7 @@ function main() {
     ['public/mc/tags.json', writeJson('tags.json', tags.tags)],
     ['public/mc/recipes.json', writeJson('recipes.json', recipes.recipes)],
     ['public/mc/loot.json', writeJson('loot.json', loot.loot)],
+    ['public/mc/chest_loot.json', writeJson('chest_loot.json', chestLoot)],
     ['public/mc/lang/en_us.json', lang.copied ? statSize('lang/en_us.json') : 0],
   ];
 
@@ -783,6 +800,7 @@ function main() {
       ['fell back to raw', loot.fallbacks],
       ['blocks requiring a tool', loot.toolRequired],
       ...Object.entries(loot.reasons),
+      ['structure chest tables', Object.keys(chestLoot).length],
     ]],
     ['audio', [
       ['sounds.json', 'unavailable (26.2 ships none)'],

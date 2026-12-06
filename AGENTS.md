@@ -13,7 +13,7 @@
 
 ## 1. 防瞎编（事实纪律）
 
-1. **常量/公式/行为查权威来源再写**（见 §6 优先级表），并在代码注释标出来源（Java 全限定名或文件路径）。历史教训：曾把"所有剑伤害=4"写进伤害表（真实值木 4/石 5/铁 6/钻 7/下界合金 8）——这就是凭记忆写的下场。
+1. **常量/公式/行为查权威来源再写**（见 §6 优先级表），并在代码注释标出来源（Horizon 路径如 `horizon-main/crates/...`，或 Java 反编译全限定名）。历史教训：曾把"所有剑伤害=4"写进伤害表（真实值木 4/石 5/铁 6/钻 7/下界合金 8）——这就是凭记忆写的下场。
 2. **数据层通过 ≠ 用户可见层通过。** 探针必须验证到最终呈现。真实案例：LightEngine 亮度数据探针 6/6 通过，但"网格是否真的重建"没人验证过——亮度对了画面照样黑。渲染类改动必须有像素级/截图证据；纯数据断言只能证明一半。
 3. **描述你看到的，不要只说"截图已生成"。** 用 Read 直接看 PNG，写明画面内容。看不出来差异就说不出来。
 4. **不确定就写不确定。**"未验证"、"待复现"、"根因待查"是合法且受鼓励的报告状态（GAP-AUDIT 里 C6"未复现"、G 区"村庄钟根因待查"就是这么记的）。**禁止把推测写成结论**，禁止为填满报告而编造细节。
@@ -65,12 +65,15 @@
 
 | 要什么 | 去哪 |
 |---|---|
-| 原版 Java 反编译源码（6,707 个文件） | `D:/G-Archive/ck-web26/src-vanilla/net/minecraft/**` |
+| **Horizon 官方 Rust 源码（主要实现蓝本，2026-12-06 用户定）** | `D:/G-Archive/refs/horizon-main/**`（26.2 官方 Rust 重写：`crates/horizon-world/**` 世界/方块行为、`crates/horizon-gameplay/**` 游戏逻辑、`crates/horizon-client/**` 客户端 UI/渲染/菜单、`crates/horizon-protocol/**` 协议；`horizon-protocol/src/adapter/v26_2.rs` 证明版本对应）。**能抄 Horizon 就抄 Horizon**：优先移植 Horizon 已有实现（Rust→TS），减少完全手写；**优先可玩性，逻辑细节与原版不同可接受**。**只用 `horizon-main`**；`refs/horizon` 是本地浏览器适配 fork，不作来源 |
+| 原版 Java 反编译源码（**参考源**：Horizon 没有覆盖或存疑时再查它；数值表/常量在 Horizon 缺失时从这里取） | `D:/G-Archive/ck-web26/src-vanilla/net/minecraft/**` |
 | 原版数据（datapack） | `D:/G-Archive/ck-web26/src-vanilla/data/minecraft/**` |
 | 原版着色器 / post / 资产 | `D:/G-Archive/ck-web26/vanilla/assets/minecraft/shaders/**`、`post_effect`、`textures`、`models` |
 | Complementary Reimagined r5.9.3 解包（光影效果的唯一实现依据） | `D:/G-Archive/web_mc/_src/thirdparty/thirdparty/complementary-reimagined-r5.9.3`（默认参数在 `shaders/lib/common.glsl` 顶部 `#define`） |
 | 项目内已烘焙数据 | `webcraft26/public/mc/*`（只读） |
 | 真实 26.2 客户端（仅 reference 角色使用） | Java 25：`C:\Users\zht\AppData\Roaming\.minecraft\runtime\java-runtime-epsilon\bin\java.exe`；启动参数 `D:/G-Archive/ck-web26/launch.args` |
 | 剩余工作账本 | `webcraft26/REPORTS/GAP-AUDIT-2026-12-05.md`（做完一项划线 + 日期 + 测试脚本名） |
+
+权威来源分工（2026-12-06 用户定，修正"分歧以 Java 为准"的旧规则）：**实现优先抄 Horizon**——它覆盖的逻辑（菜单/方块行为/渲染/统计）直接按 Horizon 的实现移植（Rust→TS），不再逐行对齐 Java 反编译；Horizon 未覆盖或行为存疑时才查 Java 反编译与 datapack；细节差异（随机顺序/边界条件/取整）可接受，验收以"功能可玩 + 关键数值一致"为准。代码注释出处标注 Horizon 路径（如 `horizon-main/crates/.../stats_screen.rs`）或 Java 全限定名。
 
 跑法：开发服务器常驻 `http://127.0.0.1:5174/`（先 `curl -s -o NUL -w "%{http_code}"` 探活，别重复启动）。调试入口 `window.__mc`（Game 实例：`level`、`player`、`renderer`、`options`…；`level.time` 0 日出/6000 正午/12000 日落/18000 午夜）。项目脚本一律 node（本机 python 可用于一次性分析，但不进仓库）。

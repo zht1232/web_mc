@@ -7,7 +7,7 @@
 import type { BakedModel } from './ModelBox.js';
 import {
   ZombieModel, PlayerModel, ZombieVillagerModel, SkeletonModel, CreeperModel, SpiderModel, EndermanModel,
-  SilverfishModel, SlimeModel, WitchModel, VillagerModel, MinecartModel,
+  SilverfishModel, SlimeModel, SlimeOpaqueModel, WitchModel, VillagerModel, MinecartModel,
   BoatModel, ChestBoatModel,
   PigModel, CowModel, SheepModel, SheepFurModel, ChickenModel, WolfModel, FoxModel, FelineModel, ParrotModel,
   RabbitModel, BatModel, SquidModel, CodModel, SalmonModel,
@@ -65,7 +65,7 @@ export const MODEL_REGISTRY: Record<string, ModelEntry> = {
   bogged: { model: SkeletonModel, texture: 'skeleton/bogged' },
   wither_skeleton: { model: SkeletonModel, texture: 'skeleton/wither_skeleton' },
   parched: { model: SkeletonModel, texture: 'skeleton/parched' },
-  magma_cube: { model: SlimeModel, texture: 'slime/magmacube' },
+  magma_cube: { model: SlimeOpaqueModel, texture: 'slime/magmacube' },
   mooshroom: { model: CowModel, texture: 'cow/mooshroom_red' },
   zombified_piglin: { model: ZombieModel, texture: 'piglin/zombified_piglin' },
   // QuadrupedModel is exported for standalone use / as a fallback.

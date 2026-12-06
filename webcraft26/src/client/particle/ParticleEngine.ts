@@ -236,6 +236,15 @@ export class ParticleEngine {
         const q = pool.frame[i] & 3;
         u0 = (q & 1) * 0.5; v0 = (q >> 1) * 0.5; u1 = u0 + 0.5; v1 = v0 + 0.5;
       }
+      // Vanilla SingleQuadParticle.render assigns (u0,v0) — the image TOP — to the quad's
+      // TOP-left corner ((-1,+1) after camera-rotation) and (u0,v1) to the bottom-left; this
+      // billboard mapped v0 to the bottom corner, vertically flipping every sprite. For most
+      // round particles it is invisible, but the sweep_attack crescent arcs upward in the
+      // texture, so the flip inverted the arc direction ("the sweep attack is reversed").
+      // Mirror vertically to match vanilla (u mapping already matches: u0 at screen left).
+      if (pool.type[i] === ParticleType.SWEEP_ATTACK) {
+        const t = v0; v0 = v1; v1 = t;
+      }
 
       d[n++] = x; d[n++] = y; d[n++] = z;
       d[n++] = pool.size[i];

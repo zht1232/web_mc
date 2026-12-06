@@ -53,8 +53,10 @@ out vec4 vColor;
 out vec2 vLightUV;
 out float vSpherical;
 out float vCylindrical;
+out float vClipDepth;
 void main() {
   gl_Position = uViewProj * vec4(uCamPos + aPos, 1.0);
+  vClipDepth = gl_Position.z / gl_Position.w;
   vUV = aUV;
   vColor = aColor;
   // sample_lightmap.glsl: clamp(uv / 256 + 0.5 / 16) with uv = (block, sky), the lightmap
@@ -71,15 +73,25 @@ in vec4 vColor;
 in vec2 vLightUV;
 in float vSpherical;
 in float vCylindrical;
+in float vClipDepth;
 uniform sampler2D uTex;
 uniform sampler2D uLightmap;
 uniform int uHasLightmap;
+uniform sampler2D uSceneDepth;
+uniform int uHasSceneDepth;
+uniform vec2 uScreenSize;
 uniform vec3 uFogColor;
 uniform float uFogStart;
 uniform float uFogEnd;
 uniform float uFogAlpha;
 out vec4 fragColor;
 void main() {
+  // Post-composite weather has no depth attachment: compare the fragment's clip depth with
+  // the scene depth copy so terrain/hand still occlude rain columns.
+  if (uHasSceneDepth == 1) {
+    float sceneDepth = texture(uSceneDepth, gl_FragCoord.xy / uScreenSize).r;
+    if (vClipDepth * 0.5 + 0.5 > sceneDepth + 1.0e-5) discard;
+  }
   vec4 tex = texture(uTex, vUV);
   vec3 light = uHasLightmap == 1 ? texture(uLightmap, vLightUV).rgb : vec3(1.0);
   vec4 color = vec4(tex.rgb * vColor.rgb * light, tex.a * vColor.a);
@@ -224,6 +236,8 @@ export class WeatherRenderer {
    * @param tickTime  world time in ticks (scroll animation); level.gameTime is preferred
    * @param level     read for rain intensity and the column light
    * @param fog       environmental fog (start/end/color) from SkyState; optional
+   * @param sceneDepth  scene depth copy when drawing after the post composite; the shader
+   *                    compares against it because the default framebuffer has no depth
    */
   render(
     viewProj: Float32Array,
@@ -231,6 +245,7 @@ export class WeatherRenderer {
     tickTime: number,
     level?: LevelLike | null,
     fog?: { start: number; end: number; color: readonly [number, number, number] } | null,
+    sceneDepth?: WebGLTexture | null,
   ): void {
     const gl = this.gl;
     const intensity = Math.min(1, Math.max(0, rainLevelOf(level)));
@@ -342,6 +357,15 @@ export class WeatherRenderer {
       this.program.set1f('uFogStart', fog?.start ?? 0);
       this.program.set1f('uFogEnd', fog?.end ?? 1024);
       this.program.set1f('uFogAlpha', 1);
+      if (sceneDepth) {
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, sceneDepth);
+        this.program.set1i('uSceneDepth', 2);
+        this.program.set1i('uHasSceneDepth', 1);
+        this.program.set2f('uScreenSize', gl.drawingBufferWidth || 1, gl.drawingBufferHeight || 1);
+      } else {
+        this.program.set1i('uHasSceneDepth', 0);
+      }
       gl.activeTexture(gl.TEXTURE1);
       if (this.lightmap) {
         gl.bindTexture(gl.TEXTURE_2D, this.lightmap);

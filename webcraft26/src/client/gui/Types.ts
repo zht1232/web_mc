@@ -30,6 +30,8 @@ export interface GuiOptions {
   gamemode: GameMode;
   shaderQuality?: string;
   shadersEnabled?: boolean;
+  /** GameOptions' canonical master switch; kept in sync with shadersEnabled by the bridge. */
+  shaders?: boolean;
   [key: string]: unknown;
 }
 

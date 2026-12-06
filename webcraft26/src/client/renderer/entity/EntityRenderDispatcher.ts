@@ -126,6 +126,7 @@ export class EntityRenderDispatcher {
     gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, VERTEX_STRIDE, 20);
     gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, VERTEX_STRIDE, 32);
     gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, VERTEX_STRIDE, 40);
+    gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 1, gl.FLOAT, false, VERTEX_STRIDE, 48);
     gl.bindVertexArray(null);
     this.vao = vao;
     this.vbo = vbo;
@@ -543,11 +544,16 @@ export class EntityRenderDispatcher {
 
       gl.disable(gl.CULL_FACE); // mixed winding after mirror/models
       gl.enable(gl.DEPTH_TEST);
+      // Per-part alpha (slime shell 180/255) needs standard alpha blending; every
+      // other vertex has alpha 1 so the batch is unchanged for opaque models.
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       for (let t = 0; t < this.n; t++) {
         if (this.counts[t] === 0) continue;
         gl.bindTexture(gl.TEXTURE_2D, this.textures[t]!);
         gl.drawArrays(gl.TRIANGLES, this.starts[t], this.counts[t]);
       }
+      gl.disable(gl.BLEND);
       gl.bindVertexArray(null);
     }
 

@@ -9,10 +9,13 @@
 // does the same with a 16-block scan (the vanilla POI manager is chunk-based).
 //
 // Breeding: Villager.canBreed needs 12 food points (bread 4, carrot/potato/
-// beetroot 1) and age 0. Food comes from ItemEntities the villager picks up;
-// two breeding-ready villagers pair through the shared BreedGoal, consume 12
-// points each and spawn a baby with the vanilla biome/50-25-25 type roll. The
-// vanilla vacant-bed requirement is skipped (the port has no bed POI owner).
+// beetroot 1), age 0, and an unclaimed bed within the 32-block scan (the vanilla
+// vacant-bed gate — beds must outnumber villagers — without which the population
+// grows unbounded; the port has no POI manager so the gate reads the live bed
+// claim table instead, cached 100 ticks). Food comes from ItemEntities the
+// villager picks up; two breeding-ready villagers pair through the shared
+// BreedGoal, consume 12 points each and spawn a baby with the vanilla
+// biome/50-25-25 type roll.
 //
 // Sleep schedule: the vanilla brain's Sleep activity is simplified to a goal
 // that claims a nearby bed at sunset (time 12000..24000), walks to it and lies
@@ -174,6 +177,9 @@ export class Villager extends Mob implements Merchant {
   sleepYaw = 0;
   /** level.gameTime of the last time this villager fell asleep (golem memory). */
   lastSleptGameTime = -1;
+  /** Cached breed-gate result: the 32-block bed scan is far too wide to run per tick. */
+  private breedBedCheckAt = -1000;
+  private breedBedAvailable = false;
 
   constructor(level: ClientLevel) {
     super(entityType('villager'), level);
@@ -206,9 +212,20 @@ export class Villager extends Mob implements Merchant {
   override getHeight(): number { return this.isBaby() ? BABY_HEIGHT : this.type.height; }
   override getEyeHeight(): number { return this.isBaby() ? BABY_EYE_HEIGHT : this.type.height * 0.85; }
 
-  /** Villager.canBreed: 12 food points, not sleeping and fully grown. */
+  /**
+   * Villager.canBreed: 12 food points, fully grown, and — like vanilla (the bed POI
+   * count must exceed the villager count, VillagerMakeLove) — an unclaimed bed within
+   * the 32-block village scan. Without the bed gate the population grows without bound
+   * (farmers keep producing food). The wide bed scan is cached for 100 ticks.
+   */
   canBreed(): boolean {
-    return this.foodPoints >= BREEDING_FOOD_THRESHOLD && this.getAge() === 0;
+    if (this.foodPoints < BREEDING_FOOD_THRESHOLD || this.getAge() !== 0) return false;
+    const now = this.level.gameTime;
+    if (now - this.breedBedCheckAt >= 100) {
+      this.breedBedCheckAt = now;
+      this.breedBedAvailable = this.findAvailableBed() !== null;
+    }
+    return this.breedBedAvailable;
   }
 
   /** Villager breeding is gated by food rather than the Animal in-love flag. */

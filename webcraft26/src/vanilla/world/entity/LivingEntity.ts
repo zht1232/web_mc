@@ -215,6 +215,28 @@ export class LivingEntity extends Entity implements Targetable {
         // goals pass a multiplier of the movement_speed attribute
         this.targetSpeed = mc.getSpeedModifier() * this.speed;
         this.yaw = this.yawTowards(mc.getWantedX(), mc.getWantedZ());
+        // Vanilla ground mobs hop one-block steps via JumpControl when the next
+        // PATH NODE sits above the feet — the jump fires while still walking, so
+        // the hop carries full forward momentum. The goals steer straight at
+        // their wanted position (the A* path only answers "reachable"), so probe
+        // the ground ahead instead: a solid block at foot level whose top is
+        // open means a climbable step. A wall collision while steering is the
+        // fallback trigger (speed was already lost, but it still unsticks).
+        if (this.onGround && this.targetSpeed > 0) {
+          // probe 0.8 blocks ahead: one tick before the box would touch the
+          // step, so the hop carries the full walking momentum across it
+          const probeX = Math.floor(this.x + this.moveX * 0.8);
+          const probeZ = Math.floor(this.z + this.moveZ * 0.8);
+          const feetY = Math.floor(this.y + 0.01);
+          const low = this.level.getBlockState(probeX, feetY, probeZ);
+          const high = this.level.getBlockState(probeX, feetY + 1, probeZ);
+          if (low !== 0 && this.level.mc.collision(low).length > 0
+            && (high === 0 || this.level.mc.collision(high).length === 0)) {
+            this.jumping = true;
+          } else if (this.horizontalCollision) {
+            this.jumping = true;
+          }
+        }
       } else {
         this.moveX = 0; this.moveZ = 0; this.targetSpeed = 0;
       }
@@ -235,13 +257,7 @@ export class LivingEntity extends Entity implements Targetable {
       this.vz *= damping;
     }
 
-    if (!this.noGravity) {
-      if (this.jumping && this.onGround) { this.vy = JUMP_VELOCITY; this.onGround = false; }
-      else if (this.jumping && this.inWater) this.vy = 0.04;
-      this.vy = (this.vy - GRAVITY) * VERTICAL_DRAG;
-      if (this.vy < -TERMINAL_FALL) this.vy = -TERMINAL_FALL;
-      if (this.inWater) { this.vy *= 0.8; }
-    } else {
+    if (this.noGravity) {
       // flying mobs (bat): steer vertically toward the wanted Y
       const mc = this.moveControl;
       if (mc.hasWanted()) {
@@ -250,9 +266,23 @@ export class LivingEntity extends Entity implements Targetable {
       } else {
         this.vy *= 0.9;
       }
+      this.jumping = false;
+      this.move(this.vx, this.vy, this.vz);
+      return;
     }
+
+    if (this.jumping && this.onGround) { this.vy = JUMP_VELOCITY; this.onGround = false; }
+    else if (this.jumping && this.inWater) this.vy = 0.04;
+    // Vanilla applies gravity AFTER the move (LivingEntity.aiStep moves with the
+    // tick's velocity, then decays it), so a jump consumes the full 0.42 on its
+    // first tick. Applying the drag BEFORE the move silently cut every hop apex
+    // from 1.25 blocks to 0.83 — no mob could ever climb a one-block step, which
+    // is what made pathing look like "mobs never jump".
     this.jumping = false;
     this.move(this.vx, this.vy, this.vz);
+    this.vy = (this.vy - GRAVITY) * VERTICAL_DRAG;
+    if (this.vy < -TERMINAL_FALL) this.vy = -TERMINAL_FALL;
+    if (this.inWater) this.vy *= 0.8;
   }
 
   /** Vanilla LivingEntity.lookAt / getMaxHeadRotation helpers. */

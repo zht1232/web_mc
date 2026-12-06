@@ -239,8 +239,15 @@ export class MobRenderer extends EntityRenderer<Entity> {
   /** Source: MobRenderer constructor shadowRadius (0.5 for the vanilla overworld mobs). */
   getShadowRadius(): number { return this.shadowRadius; }
 
-  /** Source: CreeperRenderer.scale — swelling inflates the model. */
-  getExtraScale(e: Entity, out: Float64Array): void {
+  /**
+   * Source: CreeperRenderer.scale — swelling inflates the model. SlimeRenderer
+   * .scale — the squish squash applies to both layers:
+   *   f2 = lerp(oSquish, squish, partialTick) / (size * 0.5 + 1)
+   *   f3 = 1 / (f2 + 1);  scale(f3 * size, (1 / f3) * size, f3 * size)
+   * The port's entity.scale already carries the size factor (2), so the extra
+   * scale is (f3, 1/f3, f3): a negative landing squish widens X/Z, flattens Y.
+   */
+  getExtraScale(e: Entity, out: Float64Array, partialTick = 0): void {
     if (this.typeName === 'creeper') {
       let g = (e as Mob).swell;
       if (!(g > 0)) { out[0] = 1; out[1] = 1; out[2] = 1; return; }
@@ -251,6 +258,14 @@ export class MobRenderer extends EntityRenderer<Entity> {
       const s = (1 + g * 0.4) * wobble;
       const hs = (1 + g * 0.1) / wobble;
       out[0] = s; out[1] = hs; out[2] = s;
+      return;
+    }
+    if (this.typeName === 'slime' || this.typeName === 'magma_cube') {
+      const squishEntity = e as unknown as { squish?: number; oSquish?: number };
+      const o = squishEntity.oSquish ?? 0;
+      const squish = o + ((squishEntity.squish ?? 0) - o) * partialTick;
+      const f3 = 1 / (1 + squish / 2); // size 2: (size*0.5 + 1) = 2
+      out[0] = f3; out[1] = 1 / f3; out[2] = f3;
       return;
     }
     const extra = this.extraScale;

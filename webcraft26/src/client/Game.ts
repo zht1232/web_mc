@@ -98,7 +98,7 @@ import {
   spawnPortal, spawnPotionCloudParticles, spawnSweepAttack,
 } from './particle/ParticleEngine.js';
 import { AmbientParticles } from './particle/AmbientParticles.js';
-import { SoundEngine, type SoundCategory } from './audio/SoundEngine.js';
+import { SoundEngine, type SoundCategory, type SoundHandle } from './audio/SoundEngine.js';
 import { MobSounds } from './audio/MobSounds.js';
 import { PerfLog } from './PerfLog.js';
 import { runChatCommand, type CommandHost } from './ChatCommands.js';
@@ -134,6 +134,18 @@ export interface GameOptions {
   dynamicResolution: boolean;
   /** Complementary-style waving foliage (off by default: constant motion). */
   vegetationSway: boolean;
+  /** Vanilla Options.simulationDistance (chunks): entity sim/spawn radius. */
+  simDistance: number;
+  /** Shader-pack config screen (ShaderConfigScreen): sky/sun-moon render style. */
+  celestialStyle: 'textured' | 'procedural';
+  /** Volumetric cloud quality tier (CloudRenderer.setQuality). */
+  cloudsQuality: 'off' | 'fast' | 'fancy';
+  /** Cloud shadows in the terrain shader (LevelRenderer.cloudShadowsEnabled). */
+  cloudShadows: boolean;
+  /** Volumetric light shafts (PostProcessor.volumetricEnabled). */
+  volumetricLight: boolean;
+  /** Sky/star/cloud reflections on water (LevelRenderer.skyReflectionEffects). */
+  skyReflection: boolean;
   language: string;
   seed?: number;
   /** worker pool size override (defaults to min(hardwareConcurrency, 4)) */
@@ -147,6 +159,22 @@ export interface GameOptions {
  * when frames are actually late, so a weak GPU pays the same low-res fallback as before.
  */
 const MAX_RENDER_PIXELS = 2560 * 1440;
+/**
+ * Floor for the adaptive 3D scale. 0.4 was technically faster but every distant block turned
+ * into a 1-texel mip averaged over a 0.4x buffer, which is what users reported as "the whole
+ * world is blurry". 0.55 keeps the same safety valve for a GPU that cannot hold 60 fps while
+ * staying close enough to native that texture detail survives.
+ */
+const MIN_RENDER_SCALE = 0.55;
+
+/**
+ * Runaway-save trim. Every passive animal of one species that is restored from the save
+ * (chunk records and the pet list alike) counts here; once a species reaches the cap the
+ * rest is dropped for good instead of being spawned. 150 is far above anything a normal
+ * farm or village holds, while a save that grew by duplication holds tens of thousands of
+ * one species and froze the world before its first frame.
+ */
+const SPECIES_RESTORE_CAP = 150;
 
 const DEFAULT_OPTIONS: GameOptions = {
   // 12 chunks (192 blocks) matches the reference screenshots much better than the old 8;
@@ -165,7 +193,14 @@ const DEFAULT_OPTIONS: GameOptions = {
   maxFps: 120,
   taa: false,
   dynamicResolution: true,
-  vegetationSway: false,
+  // BATCH2: waving foliage defaults on (was the shimmer-focused off default).
+  vegetationSway: true,
+  simDistance: 10,
+  celestialStyle: 'textured',   // Reimagined ships a textured sun/moon
+  cloudsQuality: 'fancy',
+  cloudShadows: true,
+  volumetricLight: true,
+  skyReflection: true,
   language: 'zh_cn',
   seed: 0x2602c0de,
 };
@@ -297,7 +332,8 @@ export class Game {
   /** Last survival health / hurtTime seen by the damage-sound watcher. */
   private lastHurtTicks = 0;
   private wasDead = false;
-  private rainLoopTimer = 0;
+  /** The single looping 'weather.rain' instance; volume follows the rain level each tick. */
+  private rainLoopHandle: SoundHandle | null = null;
   /**
    * Simplified vanilla AmbientSoundHandler: rare 'ambient.cave' while the player stands in darkness
    * underground. Chance per tick and the cooldown are public so the ambience test can force them.
@@ -335,6 +371,9 @@ export class Game {
   private chunksAppliedThisFrame = 0;
   private fps = 0;
   private tickCount = 0;
+  /** Player chunk at the last saved-entity activation scan (see tick()). */
+  private lastActivationChunkX = Number.NaN;
+  private lastActivationChunkZ = Number.NaN;
 
   /**
    * Hotbar ids are a *projection* of the survival inventory — the PlayerInventory is the only
@@ -475,6 +514,23 @@ export class Game {
    */
   private readonly villagerSnapshots = new Map<number, SavedVillager>();
   private readonly petSnapshots = new Map<number, SavedPet>();
+  /**
+   * Dimension of every villager/pet snapshot. Entity ids are only unique inside one
+   * EntityManager and each dimension owns its own manager, so the shared snapshot maps
+   * need the dimension or an overworld id collides with a live nether id.
+   */
+  private readonly snapshotDim = new Map<number, DimensionId>();
+  /**
+   * Passive species restored from the save since this world was opened (see SPECIES_RESTORE_CAP):
+   * the permanent trim for saves that already hold a runaway population.
+   */
+  private readonly speciesRestored = new Map<string, number>();
+  /**
+   * Chunk keys whose stored entity records were written by THIS session (a chunk that left
+   * the retention band). When such a chunk comes back its records are the same animals
+   * returning, so they are exempt from the runaway trim (see restorePassive).
+   */
+  private readonly sessionEntityChunks = new Set<number>();
 
   onReady?: () => void;
   onStatus?: (text: string, progress: number) => void;
@@ -675,6 +731,13 @@ export class Game {
     // Procedural moon surface (SUN_MOON_STYLE 2) samples the pack's noise field.
     this.skyRenderer.noiseTexture = this.textures.noise;
     await this.cloudRenderer.init();
+    // Shader-pack config (ShaderConfigScreen): apply the persisted renderer toggles once
+    // every pass exists. Live changes reach the same fields through onOptionChange below.
+    this.skyRenderer.celestialStyle = this.options.celestialStyle;
+    this.cloudRenderer.setQuality(this.options.cloudsQuality);
+    this.renderer.cloudShadowsEnabled = this.options.cloudShadows;
+    this.renderer.post.volumetricEnabled = this.options.volumetricLight;
+    this.renderer.skyReflectionEffects = this.options.skyReflection;
     await this.weatherRenderer.init();
     await this.particles.init({ blockArray: this.textures.block.texture });
     await this.handRenderer.init('/mc');
@@ -823,11 +886,13 @@ export class Game {
     // TargetingConditions.forCombat().ignoreCreative() and TemptGoal's hand check need the
     // player's live game mode / held items; the vanilla entity layer has no direct Game ref.
     this.entityManager.playerGameModeProvider = () => this.options.gamemode;
+    this.entityManager.simDistance = Math.max(4, Math.min(32, Math.round(this.options.simDistance || 10)));
     this.entityManager.mobDeathHandler = (e) => {
       this.dropMobLoot(e);
       // A dead villager/pet must not be respawned from its persistence snapshot.
       this.villagerSnapshots.delete(e.id);
       this.petSnapshots.delete(e.id);
+      this.snapshotDim.delete(e.id);
     };
     this.entityManager.persistentCullHandler = (e) => this.snapshotPersistentEntity(e);
     // AgeableMob in love: hearts every 10 ticks (Animal.aiStep particle path).
@@ -916,12 +981,25 @@ export class Game {
           } else if (key === 'shaderQuality') {
             this.renderer.shaderQuality = String(value);
           } else if (key === 'shadersEnabled' || key === 'shaders') {
+            this.options.shaders = Boolean(value);
             this.renderer.shadersEnabled = Boolean(value);
             this.applyRenderScale();
           } else if (key === 'taa') {
             this.renderer.post.taaOff = !Boolean(value);
           } else if (key === 'vegetationSway') {
             this.renderer.swayEnabled = Boolean(value);
+          } else if (key === 'celestialStyle') {
+            this.skyRenderer.celestialStyle = value === 'procedural' ? 'procedural' : 'textured';
+          } else if (key === 'cloudsQuality') {
+            this.cloudRenderer.setQuality(value === 'off' ? 'off' : value === 'fast' ? 'fast' : 'fancy');
+          } else if (key === 'cloudShadows') {
+            this.renderer.cloudShadowsEnabled = Boolean(value);
+          } else if (key === 'volumetricLight') {
+            this.renderer.post.volumetricEnabled = Boolean(value);
+          } else if (key === 'skyReflection') {
+            this.renderer.skyReflectionEffects = Boolean(value);
+          } else if (key === 'simDistance') {
+            this.entityManager.simDistance = Math.max(4, Math.min(32, Math.round(Number(value) || 10)));
           } else if (key === 'dynamicResolution') {
             if (!value) this.setRenderScale(this.maxRenderScale);
           } else if (key === 'guiScale') {
@@ -1726,6 +1804,8 @@ export class Game {
     this.chunkCodec = rt.chunkCodec;
     this.levelLike = this.level as unknown as LevelLike;
     this.entityChunkKey = '';
+    // Chunk keys are per-dimension coordinates; the previous level's exemptions do not apply.
+    this.sessionEntityChunks.clear();
     this.redstone.setLevel(this.level);
     this.saveManager?.setDimension(rt.id, rt.level.minY, rt.level.height);
     this.renderer.clearAll();
@@ -1761,7 +1841,12 @@ export class Game {
             const chunk = ChunkSerializer.fromBytes(bytes, this.mc, rt.chunkCodec);
             // Boot generated the spawn area from the seed before the save was opened; the
             // saved copy must win over that pristine terrain.
-            if (loaded) rt.level.removeChunk(x, z);
+            if (loaded) {
+              // The pristine chunk's animals are replaced by the saved records: without this
+              // the chunk would hold its generated animals AND the saved ones.
+              this.discardChunkAnimals(rt, x, z);
+              rt.level.removeChunk(x, z);
+            }
             rt.level.addChunksBulk([chunk]);
             this.restoreJukeboxRecords(chunk);
             this.restoreHopperStates(chunk);
@@ -1773,6 +1858,19 @@ export class Game {
         }
         if (!loaded) rt.level.ensureChunk(x, z);
       }
+    }
+  }
+
+  /**
+   * Removes the chunk-record entities standing in one chunk just before its saved copy
+   * replaces it (they are re-created from the saved records). Villagers and tamed pets live
+   * in the world-level lists, not in chunk records, and are left alone.
+   */
+  private discardChunkAnimals(rt: DimensionRuntime, cx: number, cz: number): void {
+    for (const e of rt.entityManager.getEntities()) {
+      if (e.isRemoved() || (Math.floor(e.x) >> 4) !== cx || (Math.floor(e.z) >> 4) !== cz) continue;
+      if (e instanceof Villager || (e instanceof Mob && e.tamed)) continue;
+      if (this.saveEntityRecord(e)) e.remove();
     }
   }
 
@@ -1921,6 +2019,9 @@ export class Game {
     // World-level villager/pet snapshots from a previous world must not leak into this one.
     this.villagerSnapshots.clear();
     this.petSnapshots.clear();
+    this.snapshotDim.clear();
+    this.speciesRestored.clear();
+    this.sessionEntityChunks.clear();
 
     // Read + decode only the 5x5 saved chunks around the saved player synchronously;
     // the rest stream in with the normal chunk pipeline as the player moves.
@@ -2032,7 +2133,27 @@ export class Game {
     if (!this.level.hasChunk(px, pz)) this.spawnPlayer();
 
     let restoredPets = 0;
-    for (const pet of loaded.pets) {
+    // Runaway-save trim (see restorePassive): a save that grew by duplication holds thousands
+    // of tamed animals of one species. Keep the SPECIES_RESTORE_CAP closest to the player and
+    // drop the rest for good; an ordinary world never reaches the cap.
+    const petCounts = new Map<string, number>();
+    const petsSorted = [...loaded.pets].sort((a, b) => {
+      const da = (a.x - this.player.pos.x) ** 2 + (a.z - this.player.pos.z) ** 2;
+      const db = (b.x - this.player.pos.x) ** 2 + (b.z - this.player.pos.z) ** 2;
+      return da - db;
+    });
+    const trimmedPets = new Map<string, number>();
+    for (const pet of petsSorted) {
+      const species = pet.type.replace(/^minecraft:/, '');
+      if (ENTITY_TYPES.get(species)?.getCategory() === MobCategory.CREATURE) {
+        const n = petCounts.get(species) ?? 0;
+        petCounts.set(species, n + 1);
+        if (n >= SPECIES_RESTORE_CAP) {
+          trimmedPets.set(species, (trimmedPets.get(species) ?? 0) + 1);
+          continue;
+        }
+        this.speciesRestored.set(species, n + 1);
+      }
       const e = this.entityManager.spawn(pet.type, pet.x, pet.y, pet.z);
       if (!(e instanceof Mob)) continue;
       e.tamed = true;
@@ -2042,6 +2163,9 @@ export class Game {
       restoredPets++;
     }
     if (restoredPets > 0) console.log(`[save] restored ${restoredPets} pets`);
+    for (const [species, n] of trimmedPets) {
+      console.warn(`[save] runaway save: dropped ${n} excess saved "${species}" (kept the ${SPECIES_RESTORE_CAP} closest)`);
+    }
 
     let restoredVillagers = 0;
     for (const saved of loaded.villagers ?? []) {
@@ -2202,6 +2326,8 @@ export class Game {
     if (!(e instanceof Mob) || !e.isAlive()) return;
     if (e instanceof Villager) this.villagerSnapshots.set(e.id, e.toJSON());
     else if (e.tamed) this.petSnapshots.set(e.id, this.petRecord(e));
+    else return;
+    this.snapshotDim.set(e.id, this.dimension);
   }
 
   /** Refreshes snapshots for every live persistent entity (once per save cycle). */
@@ -2230,9 +2356,11 @@ export class Game {
     }
     for (const [id, rec] of [...this.petSnapshots]) {
       if (live.has(id)) continue;
+      // Its coordinates belong to another level while the player is in the nether: keep it.
+      if (this.snapshotDim.get(id) !== this.dimension) { pets.push(rec); continue; }
       // A snapshot with no live entity inside the loaded area means it died; an
       // unloaded chunk is farther out and keeps its snapshot for the next visit.
-      if (this.withinLoadDistance(rec.x, rec.z)) this.petSnapshots.delete(id);
+      if (this.withinLoadDistance(rec.x, rec.z)) { this.petSnapshots.delete(id); this.snapshotDim.delete(id); }
       else pets.push(rec);
     }
     return pets;
@@ -2249,7 +2377,8 @@ export class Game {
     }
     for (const [id, rec] of [...this.villagerSnapshots]) {
       if (live.has(id)) continue;
-      if (this.withinLoadDistance(rec.x, rec.z)) this.villagerSnapshots.delete(id);
+      if (this.snapshotDim.get(id) !== this.dimension) { villagers.push(rec); continue; }
+      if (this.withinLoadDistance(rec.x, rec.z)) { this.villagerSnapshots.delete(id); this.snapshotDim.delete(id); }
       else villagers.push(rec);
     }
     return villagers;
@@ -2400,10 +2529,11 @@ export class Game {
     const liveIds = new Set<number>();
     for (const e of this.entityManager.getEntities()) if (!e.isRemoved()) liveIds.add(e.id);
     // Villagers/pets are excluded from chunk records; their world-level snapshots
-    // are respawned when their chunk becomes active again.
+    // are respawned when their chunk becomes active again. Snapshots of the parked
+    // dimension keep their own coordinates and must not be spawned into this level.
     const offlineVillagers = new Map<string, Array<[number, SavedVillager]>>();
     for (const [id, rec] of this.villagerSnapshots) {
-      if (liveIds.has(id)) continue;
+      if (liveIds.has(id) || this.snapshotDim.get(id) !== this.dimension) continue;
       const key = `${Math.floor(rec.x) >> 4},${Math.floor(rec.z) >> 4}`;
       let list = offlineVillagers.get(key);
       if (!list) { list = []; offlineVillagers.set(key, list); }
@@ -2411,7 +2541,7 @@ export class Game {
     }
     const offlinePets = new Map<string, Array<[number, SavedPet]>>();
     for (const [id, rec] of this.petSnapshots) {
-      if (liveIds.has(id)) continue;
+      if (liveIds.has(id) || this.snapshotDim.get(id) !== this.dimension) continue;
       const key = `${Math.floor(rec.x) >> 4},${Math.floor(rec.z) >> 4}`;
       let list = offlinePets.get(key);
       if (!list) { list = []; offlinePets.set(key, list); }
@@ -2439,14 +2569,25 @@ export class Game {
       for (let dx = -r; dx <= r; dx++) {
         const chunk = this.level.getChunk(pcx + dx, pcz + dz);
         if (!chunk) continue;
+        // A chunk's stored records are consumed exactly once, when the chunk is first
+        // activated in this session. A loaded chunk's list is NOT a spawn queue: every
+        // save cycle (autosave, Esc/pause, tab switch) writes the live entities into it
+        // as the snapshot to keep. Consuming it each tick re-spawned every chunk-record
+        // entity within render distance on EVERY save, which doubled the population per
+        // save until a world held tens of thousands of cats and froze before its first
+        // frame.
+        const firstActivation = !chunk.entitiesActive;
         chunk.entitiesActive = true;
-        const key = `${chunk.x},${chunk.z}`;        for (const [oldId, rec] of offlineVillagers.get(key) ?? []) {
+        const key = `${chunk.x},${chunk.z}`;
+        for (const [oldId, rec] of offlineVillagers.get(key) ?? []) {
           if (liveIds.has(oldId)) continue;
           const e = this.entityManager.spawn('villager', rec.x, rec.y, rec.z);
           if (!(e instanceof Villager)) continue;
           e.restore(rec, this.survival.registry);
           this.villagerSnapshots.delete(oldId);
+          this.snapshotDim.delete(oldId);
           this.villagerSnapshots.set(e.id, rec);
+          this.snapshotDim.set(e.id, this.dimension);
           liveIds.add(e.id);
         }
         for (const [oldId, rec] of offlinePets.get(key) ?? []) {
@@ -2458,11 +2599,16 @@ export class Game {
           e.owner = rec.owner;
           e.health = Math.max(1, Math.min(e.maxHealth, rec.health));
           this.petSnapshots.delete(oldId);
+          this.snapshotDim.delete(oldId);
           this.petSnapshots.set(e.id, rec);
+          this.snapshotDim.set(e.id, this.dimension);
           liveIds.add(e.id);
         }
-        if (chunk.entities.length === 0) continue;
+        if (!firstActivation || chunk.entities.length === 0) continue;
         const records = chunk.entities;
+        // Records this session wrote itself (a chunk that left the retention band) are the
+        // same animals coming back: they never count against the runaway trim.
+        const ownRecords = this.sessionEntityChunks.delete(chunkKey(chunk.x, chunk.z));
         chunk.hadEntities = true;
         chunk.entities = [];
         for (const rec of records) {
@@ -2472,6 +2618,7 @@ export class Game {
           } else {
             restoreBudget--;
           }
+          if (!ownRecords && !this.restorePassive(type)) continue;
           if (!savedKeep.has(type)
             && ENTITY_TYPES.get(type)?.getCategory() === MobCategory.MONSTER) {
             if (monstersRestored >= 70) continue; // drop the rest of a saved monster hoard
@@ -2481,6 +2628,20 @@ export class Game {
         }
       }
     }
+  }
+
+  /**
+   * Runaway-save trim for saved records: true while fewer than SPECIES_RESTORE_CAP animals
+   * of this passive species were restored since the world was opened. Ordinary worlds never
+   * reach it; a save that grew by the record-duplication bug holds thousands of one species
+   * and is cut to the first 150 (the chunks nearest the player activate first).
+   */
+  private restorePassive(type: string): boolean {
+    if (ENTITY_TYPES.get(type)?.getCategory() !== MobCategory.CREATURE) return true;
+    const n = this.speciesRestored.get(type) ?? 0;
+    if (n >= SPECIES_RESTORE_CAP) return false;
+    this.speciesRestored.set(type, n + 1);
+    return true;
   }
 
   /** Recreates one chunk-stored entity with its transform, health and type payload. */
@@ -2855,7 +3016,7 @@ export class Game {
     const broken = this.level.getBlockState(hit.x, hit.y, hit.z);
     if (broken !== 0) this.stats.award('mined', this.mc.blockOf(broken).name);
     if (broken !== 0) this.advancements.trigger('mine_block', { block: this.mc.blockOf(broken).name });
-    this.level.setBlockState(hit.x, hit.y, hit.z, 0);
+    this.level.setBlockState(hit.x, hit.y, hit.z, this.replacementAfterBreak(broken));
     this.updateNeighbors(hit.x, hit.y, hit.z);
     if (broken !== 0) this.breakEffects(broken, hit.x, hit.y, hit.z);
   }
@@ -3002,6 +3163,16 @@ export class Game {
     return best;
   }
 
+  /**
+   * Breaking a waterlogged block (seagrass, kelp, fences in water...) leaves the fluid
+   * behind: vanilla's waterlog property keeps the FluidState on the position, the fluid
+   * then spreads on tick. This port has no fluid simulation, so the replacement is a
+   * static water source block (renders at the 8/9 waterlogged height).
+   */
+  private replacementAfterBreak(state: number): number {
+    return state !== 0 && this.mc.hasFluid(state) ? this.mc.stateOf('water') : 0;
+  }
+
   /** Advances the survival mining progress for the aimed block (vanilla Player.tick loop). */
   private updateMining(): void {
     if (this.sleeping) { this.survival.breaking.reset(); return; }
@@ -3023,7 +3194,7 @@ export class Game {
     const drops = this.survival.breakBlock((x, y, z) => this.level.getBlockState(x, y, z), hit.x, hit.y, hit.z);
     this.stats.award('mined', this.mc.blockOf(state).name);
     this.advancements.trigger('mine_block', { block: this.mc.blockOf(state).name });
-    this.level.setBlockState(hit.x, hit.y, hit.z, 0);
+    this.level.setBlockState(hit.x, hit.y, hit.z, this.replacementAfterBreak(state));
     this.updateNeighbors(hit.x, hit.y, hit.z);
     this.breakEffects(state, hit.x, hit.y, hit.z);
     for (const stack of drops) this.dropItem(stack, hit.x, hit.y, hit.z);
@@ -3635,11 +3806,20 @@ export class Game {
     if (dead && !this.wasDead) this.sounds.play('entity.player.death', p.x, p.y, p.z, 1, 1);
     this.wasDead = dead;
 
-    // weather.rain loops while it rains (WeatherEffectRenderer: 40 tick cadence, volume follows the rain level)
+    // weather.rain loop: one looping instance whose volume follows the rain level every tick
+    // (vanilla AmbientSoundHandler/LivingEntity rain playback never restarts the sample).
     const rain = this.level.getRainLevel();
-    if (rain > 0.01 && --this.rainLoopTimer <= 0) {
-      this.rainLoopTimer = 40;
-      this.sounds.play('weather.rain', undefined, undefined, undefined, 0.35 * rain, 1);
+    if (rain > 0.01) {
+      if (this.rainLoopHandle) {
+        this.rainLoopHandle.setVolume(0.35 * rain);
+      } else {
+        this.rainLoopHandle = this.sounds.play(
+          'weather.rain', undefined, undefined, undefined, 0.35 * rain, 1, 0, { loop: true },
+        );
+      }
+    } else if (this.rainLoopHandle) {
+      this.rainLoopHandle.stop();
+      this.rainLoopHandle = null;
     }
   }
 
@@ -5980,11 +6160,11 @@ export class Game {
     // 主线程耗时远小于帧间隔时，剩下的时间在等 GPU / 合成器；这比固定阈值更能识别
     // "CPU 每个 chunk 卡一下，但平均帧率仍被 GPU 拖死" 的情况。
     const gpuBound = cpuMs < Math.max(target * 0.6, dt * 0.5);
-    if (avg > target * 1.12 && gpuBound && this.renderScale > 0.4) {
+    if (avg > target * 1.12 && gpuBound && this.renderScale > MIN_RENDER_SCALE) {
       // 降档前先记住「上一档撑不住」，上限随每次失败下移，避免在两档之间来回抖
       this.scaleCeiling = Math.min(this.scaleCeiling, this.renderScale);
       const step = avg > target * 2 ? 0.7 : 0.85;
-      this.renderScale = Math.max(0.4, this.renderScale * step);
+      this.renderScale = Math.max(MIN_RENDER_SCALE, this.renderScale * step);
       this.scaleQuiet = 0;
       this.applyRenderScale();
       console.log(`[perf] render scale ${(this.renderScale * 100).toFixed(0)}% (frame ${avg.toFixed(1)} ms)`);
@@ -5992,6 +6172,13 @@ export class Game {
       // 只有连续几个窗口都贴着刷新率，才认为有富余可以升档（60Hz 下 avg 恒为 16.7ms，
       // 用「明显小于 16.7」判断会永远升不回去）
       this.scaleQuiet++;
+      // 上限此前只降不升：一次掉档（雨天+阴影、区块流式）就把 ceiling 永久钉在低位，
+      // 负载过去后画面仍然糊 —— "远处方块好糊"。持续流畅一段时间后让上限缓慢爬回 100%；
+      // 若机器真的撑不住 1.0，下一个探测窗口会再次降档（慢振荡，而非永久糊）。
+      if (this.scaleQuiet >= 8 && this.scaleCeiling < this.maxRenderScale - 0.01) {
+        this.scaleCeiling = Math.min(this.maxRenderScale, this.scaleCeiling + 0.15);
+        console.log(`[perf] render scale ceiling -> ${(this.scaleCeiling * 100).toFixed(0)}%`);
+      }
       if (this.scaleQuiet >= 2 && this.renderScale < this.scaleCeiling - 0.01) {
         const next = Math.min(this.scaleCeiling, this.renderScale * 1.08);
         // 离上限只差一步时直接吸附上去，否则 1.08 的步长会永远停在 99% 而不是 100%
@@ -6006,6 +6193,8 @@ export class Game {
 
   /** Test hook (scripts/perf-audit.mjs): force the 3D render scale; 1 = native at MAX_RENDER_PIXELS. */
   setRenderScale(scale: number): void {
+    // Explicit override (perf-audit / debug): allowed below the adaptive floor so an A/B test
+    // can still measure 40% vs 100%; adaptRenderScale() itself never goes below the floor.
     this.renderScale = Math.max(0.4, Math.min(this.maxRenderScale, scale));
     this.applyRenderScale();
   }
@@ -6303,7 +6492,18 @@ export class Game {
     this.pickupNearbyItems();
     this.syncEntityChunks();
     // Saved chunk entities spawn as their chunk enters the view (also right after a load).
-    this.activateSavedChunkEntities();
+    // The scan walks every chunk in the render square and rebuilds the offline-villager/pet
+    // maps; doing that 20x/s while standing still was pure CPU cost (and a large save's map
+    // rebuild was a visible hitch). It only needs to run when the player crosses a chunk
+    // border, when a generated chunk was just applied, or on the first tick after a load.
+    const pcx = Math.floor(this.player.pos.x) >> 4;
+    const pcz = Math.floor(this.player.pos.z) >> 4;
+    if (this.tickCount === 1 || this.chunksAppliedThisFrame > 0
+        || pcx !== this.lastActivationChunkX || pcz !== this.lastActivationChunkZ) {
+      this.lastActivationChunkX = pcx;
+      this.lastActivationChunkZ = pcz;
+      this.activateSavedChunkEntities();
+    }
 
     this.autosave?.tick();
   }
@@ -6349,7 +6549,9 @@ export class Game {
       if (e.distanceToSqr(p.x, p.y, p.z) > 2.25) continue;
       this.survival.addExperience(e.getValue());
       e.remove();
-      this.sounds.play('entity.experience_orb.pickup', p.x, p.y, p.z, 0.3, 1.6 + Math.random() * 0.4);
+      // ExperienceOrb.playerTouch: EXPERIENCE_ORB_PICKUP volume 0.1, pitch (random - random) * 0.2 + 0.9
+      this.sounds.play('entity.experience_orb.pickup', p.x, p.y, p.z, 0.1,
+        (Math.random() - Math.random()) * 0.2 + 0.9);
     }
   }
 
@@ -6467,6 +6669,8 @@ export class Game {
         const bytes = ChunkSerializer.toBytes(c, this.chunkCodec);
         this.savedChunkBytes.set(chunkKey(c.x, c.z), bytes);
         void this.saveManager?.saveChunkData(c.x, c.z, bytes).catch(() => {});
+        // These records describe live animals this session: exempt when the chunk returns.
+        this.sessionEntityChunks.add(chunkKey(c.x, c.z));
       }
       this.entityManager.unloadChunk(c.x, c.z);
     }
@@ -6694,14 +6898,25 @@ export class Game {
     // FogRenderer#setupFog: FogData.skyEnd = min(renderDistanceBlocks, SKY_FOG_END_DISTANCE).
     this.skyRenderer.skyFogEnd = Math.min(skyState.skyFogEndDistance, this.renderer.renderDistance * 16);
     if (skyVisible) {
-      this.skyRenderer.render(
-        this.renderer.viewMatrix,
-        this.renderer.projection,
-        skyPhase,
-        camera,
-        this.level.getRainLevel(),
-        this.levelLike,
-      );
+      if (this.renderer.shadersEnabled) {
+        // Pass the rain/thunder-adjusted SkyState from above. SkyRenderer used to recompute it
+        // from timeOfDay alone, so the Complementary rain formula received a clear-sky base
+        // colour and the "rain darkens the sky" term had nothing to darken.
+        this.skyRenderer.render(
+          this.renderer.viewMatrix,
+          this.renderer.projection,
+          skyPhase,
+          camera,
+          this.level.getRainLevel(),
+          this.levelLike,
+          skyState,
+        );
+      } else {
+        // Shaders off must look like vanilla: the old LevelRenderer sky path is still intact
+        // (textured sun/moon, vanilla gradient). Drawing SkyRenderer here made F6-off keep the
+        // shader sun and the Complementary gradient.
+        this.renderer.renderSky(skyState, camera, this.level.time, this.playerEyeInWater());
+      }
       // The shader path draws its own raymarched cloud layer; drawing the vanilla voxel
       // clouds too would double the cloud cover.
       if (!this.renderer.cloudsHandledByShaders) {
@@ -6750,14 +6965,18 @@ export class Game {
     // be seen through a hole in the terrain: their lightmap brightness made them read as white
     // specks floating in the dark cave. Vanilla hides them with the terrain; skipping the pass
     // has the same visible result without drawing them at all.
-    this.weatherRenderer.lightmap = this.textures.lightmap;
-    if (skyVisible) {
+    const drawWeather = (sceneDepth: WebGLTexture | null): void => {
+      this.weatherRenderer.lightmap = this.textures.lightmap;
+      if (!skyVisible) return;
       this.weatherRenderer.render(this.renderer.viewProjection, camera, this.level.time, this.levelLike, {
         start: skyState.fogStartDistance,
         end: skyState.fogEndDistance,
         color: skyState.fogColor,
-      });
-    }
+      }, sceneDepth);
+    };
+    // Shaders off has no volumetric-cloud composite to fight with, so keep the vanilla order
+    // (weather before the hand, depth-tested against the scene buffer).
+    if (!this.renderer.shadersEnabled) drawWeather(null);
 
     const outlineHit = this.raycast();
     if (outlineHit && (this.mouseLocked || this.touchEnabled)) {
@@ -6784,9 +7003,22 @@ export class Game {
         partial, camera, this.player, this.level, this.survival, blockingHand,
       );
     }
+    // The composite blends the volumetric clouds over the final colour, so they must see the
+    // arm in the depth they terminate against (the pre-hand copy reports sky behind the arm).
+    this.renderer.captureDepthForClouds();
 
     // Resolve the HDR frame (SSAO + TAA -> bloom -> tonemap -> FXAA) into the default framebuffer.
     this.renderer.endScene();
+
+    // With shaders on the volumetric clouds are blended inside endScene(). Drawing rain before
+    // that let every cloud pixel paint over the rain (the "clouds hide the rain" report).
+    // Draw weather last instead; the default framebuffer has no scene depth, so the shader
+    // compares its clip depth against the depth copy captured above.
+    if (this.renderer.shadersEnabled) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, this.glCanvas.width, this.glCanvas.height);
+      drawWeather(this.renderer.post.weatherDepth);
+    }
 
     // Vanilla hides the HUD behind every menu (ChatScreen is the one exception). Rendering it first
     // and letting ScreenManager clear it again costs a full HUD pass per frame - measured at 236 ms
@@ -7029,6 +7261,9 @@ export class Game {
       { lines: [`生成: ${this.chunkProvider.usingWorkers ? `${this.chunkProvider.workerCount} 线程` : '同步'} 队列 ${this.chunkProvider.queueLength} 进行中 ${this.chunkProvider.inflight}`] },
       // chunk_render_stats (LevelExtractor.sectionStatistics: "C: rendered/total ... D: distance, stats")
       { lines: [`渲染区块: ${stats.sections} 视距: ${this.options.renderDistance}, ${stats.ms.toFixed(1)} ms`] },
+      // render_resolution: dynamic resolution drops this under GPU load; a stuck low value
+      // is the answer to "远处方块好糊" (Game.adaptRenderScale owns it).
+      { lines: [`渲染分辨率: ${(this.renderScale * 100).toFixed(0)}% (上限 ${(this.scaleCeiling * 100).toFixed(0)}%)`] },
       // chunk_source_stats
       { lines: [`区块源: ${this.level.chunks.size} 个区块, 队列 ${this.chunkProvider.queueLength}`] },
       // day_count

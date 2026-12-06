@@ -1,6 +1,6 @@
 // Browser regression test for the shimmer-related video options:
 //
-//   * TAA and vegetation sway default to off, dynamic resolution defaults to on;
+//   * TAA defaults to off, vegetation sway defaults to on (Reimagined parity), dynamic resolution defaults to on;
 //   * the video settings screen exposes switches for all three and they reach the
 //     live renderer immediately.
 //
@@ -40,9 +40,9 @@ try {
       sway: m.renderer.swayEnabled,
     };
   });
-  check('TAA and vegetation sway default off, dynamic resolution defaults on',
-    defaults.taa === false && defaults.vegetationSway === false
-    && defaults.dynamicResolution === true && defaults.taaOff === true && defaults.sway === false,
+  check('TAA defaults off, vegetation sway defaults on, dynamic resolution defaults on',
+    defaults.taa === false && defaults.vegetationSway === true
+    && defaults.dynamicResolution === true && defaults.taaOff === true && defaults.sway === true,
     defaults);
 
   const opened = await ev(() => {

@@ -68,6 +68,8 @@ export const SOUND_ALIASES: Readonly<Record<string, string>> = {
   'entity.lightning_bolt.thunder': SoundEvents.BLOCK_GRAVEL_BREAK,
   'entity.lightning_bolt.impact': SoundEvents.BLOCK_GLASS_BREAK,
   'ambient.cave': SoundEvents.AMBIENT_UNDERWATER_ENTER,
+  // Fallback only: the sound index (build-sounds.mjs) ships the real
+  // ambient_weather_rain1..8.ogg under 'weather.rain', which resolveEvent() picks first.
   'weather.rain': SoundEvents.BLOCK_WATER_AMBIENT,
   'weather.rain.above': SoundEvents.BLOCK_WATER_AMBIENT,
   'ui.toast.challenge_complete': SoundEvents.UI_BUTTON_CLICK,

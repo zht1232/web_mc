@@ -270,6 +270,10 @@ try {
     m.player.yaw = 180; m.player.pitch = 45;
     const before = m.entityManager.getEntities().filter((e) => e.constructor.name === 'ItemEntity').length;
     for (let i = 0; i < 5; i++) {
+      // Vanilla 1.9+ combat (batch A1-A2): an uncharged swing deals 20% damage,
+      // so five synchronous hits would only accumulate 1.8 (18 after x10) —
+      // recharge the swing ticker for each of the five full-power hits.
+      m.player.attackStrengthTicker = 1000;
       m.attackCooldown = 0;
       m.attack();
     }
@@ -332,7 +336,11 @@ try {
     && oakDiff.centroid.x > 150 && oakDiff.centroid.x < 350,
   oakDiff);
 
-  // Chest boat is a different model + texture: a larger silhouette.
+  // Chest boat is a different model + texture. Diffing against the EMPTY stage
+  // is fragile: at this camera pitch the crate sits inside the hull's screen
+  // silhouette (the far rim projects higher), so both boats change the same
+  // pixel set. The property to assert is that the chest boat VISIBLY differs
+  // from the plain boat — diff the two boat screenshots directly.
   await ev(() => { window.__renderBoat.remove(); });
   await ev(([x, y, z]) => {
     const m = window.__mc;
@@ -343,9 +351,9 @@ try {
   await waitTicks(page, 4);
   const chestShot = await capture(page, studio.clip);
   savePng(chestShot, 'shots/diag/boat-stage-chest.png');
-  const chestDiff = diffPng(before, chestShot);
-  check('the chest boat draws a larger silhouette than the plain boat',
-    chestDiff.changed > oakDiff.changed + 100, { oak: oakDiff.changed, chest: chestDiff.changed, bbox: chestDiff.bbox });
+  const chestVsOak = diffPng(after, chestShot);
+  check('the chest boat draws a different silhouette than the plain boat',
+    chestVsOak.changed > 100, { chestVsOak: chestVsOak.changed, oakVsStage: oakDiff.changed, bbox: chestVsOak.bbox });
 
   // Paddles: with a rider and W held the rowing animation reshapes the boat
   // without moving it (move() is frozen for this visual check).

@@ -204,6 +204,12 @@ try {
     const mother = spawn(2.5, 5.5);
     father.foodPoints = 12;
     mother.foodPoints = 12;
+    // Vanilla gate: villagers only breed while an unclaimed bed is nearby —
+    // place one next to the parents (foot at z-2, head at z-1, facing south).
+    m.level.setBlockState(Math.floor(father.x) + 2, y, Math.floor(father.z) - 3,
+      m.mc.stateOf('red_bed', { facing: 'south', part: 'foot' }));
+    m.level.setBlockState(Math.floor(father.x) + 2, y, Math.floor(father.z) - 2,
+      m.mc.stateOf('red_bed', { facing: 'south', part: 'head' }));
     window.__father = father;
     window.__mother = mother;
     window.__hungry = hungry;

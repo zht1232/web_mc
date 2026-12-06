@@ -47,6 +47,8 @@ export interface PartDef {
   children?: PartDef[];
   /** Multiplies the sampled texture colour for this part only. */
   tint?: readonly [number, number, number];
+  /** Per-part opacity 0..1 (vanilla RenderState layer alpha, e.g. the slime shell 180/255). */
+  alpha?: number;
 }
 
 export interface ModelDef {
@@ -104,6 +106,8 @@ export interface BakedPart {
   verts: Float32Array;
   /** Optional multiplier on the sampled texture (used by the skeleton's bow). */
   tint?: readonly [number, number, number];
+  /** Per-part opacity 0..1; 1 when absent. Blended by the entity pass. */
+  alpha?: number;
 }
 
 /** Writes animation overrides into model.poses. Never allocates. */
@@ -220,6 +224,7 @@ function bakePart(def: PartDef, parent: number, model: ModelDef, out: BakedPart[
     rz: pose?.rz ?? 0,
     verts: def.boxes && def.boxes.length > 0 ? bakeBoxes(def.boxes, model.texW, model.texH) : EMPTY_VERTS,
     tint: def.tint,
+    alpha: def.alpha,
   });
   if (def.children) {
     for (let i = 0; i < def.children.length; i++) bakePart(def.children[i], index, model, out);

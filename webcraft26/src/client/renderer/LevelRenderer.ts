@@ -292,6 +292,11 @@ export class LevelRenderer {
     this.post.captureDepth();
   }
 
+  /** Second snapshot AFTER the hand pass: the volumetric clouds must be occluded by the arm. */
+  captureDepthForClouds(): void {
+    this.post.capturePostHandDepth();
+  }
+
   /** Allocates/resizes the HDR + bloom targets; safe to call on every window resize. */
   resize(width: number, height: number): void {
     this.post.resize(width, height);

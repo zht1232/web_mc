@@ -53,11 +53,15 @@ export function setShaderQuality(deps: ScreenDeps, value: string): void {
 }
 
 export function getShadersEnabled(deps: ScreenDeps): boolean {
-  return globalMc().__mc?.renderer?.shadersEnabled ?? deps.options.shadersEnabled ?? false;
+  return globalMc().__mc?.renderer?.shadersEnabled
+    ?? deps.options.shadersEnabled ?? deps.options.shaders ?? false;
 }
 
 export function setShadersEnabled(deps: ScreenDeps, value: boolean): void {
+  // GameOptions stores the master switch as `shaders`; `shadersEnabled` is the GUI-facing alias.
+  // Write both so a later world re-init (which reads options.shaders) cannot revert the toggle.
   deps.options.shadersEnabled = value;
+  deps.options.shaders = value;
   const renderer = globalMc().__mc?.renderer;
   if (renderer) renderer.shadersEnabled = value;
   deps.callbacks.onOptionChange?.('shadersEnabled', value);

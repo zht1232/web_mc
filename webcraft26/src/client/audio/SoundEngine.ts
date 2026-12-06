@@ -63,6 +63,12 @@ function clamp01(v: number): number { return Math.min(1, Math.max(0, v)); }
 export interface SoundHandle {
   /** Stops this playback (JukeboxBlock pops/ejects the record). */
   stop(): void;
+  /**
+   * Live volume override for long-running loops (the rain loop follows the rain
+   * level per tick). Safe to call before the buffer finishes decoding: the value
+   * is applied when the gain node is created. 0..1, clamped.
+   */
+  setVolume(v: number): void;
 }
 
 export class SoundEngine {
@@ -191,6 +197,8 @@ export class SoundEngine {
    * @param x,y,z  world position; omit all three for a non-positional (UI/music) sound
    * @param volume 0..1, also scales the attenuation distance like vanilla
    * @param pitch  0.5..2 (vanilla PITCH_MAX = 2)
+   * @param opts   loop: AudioBufferSourceNode.loop for ambience loops (rain); the
+   *               handle's setVolume() retunes the per-play gain node per tick.
    * @returns a handle whose stop() cancels this playback (used by the jukebox)
    */
   play(
@@ -198,8 +206,9 @@ export class SoundEngine {
     x?: number, y?: number, z?: number,
     volume = 1, pitch = 1,
     offsetSeconds = 0,
+    opts?: { loop?: boolean },
   ): SoundHandle {
-    const noop: SoundHandle = { stop() { /* nothing started */ } };
+    const noop: SoundHandle = { stop() { /* nothing started */ }, setVolume() { /* nothing started */ } };
     const ctx = this.ctx;
     if (!ctx || !this.index || !this.rootGain) return noop;
     const event = this.resolveEvent(name);
@@ -215,17 +224,23 @@ export class SoundEngine {
     const vol = clamp01(volume);
     const cat = categoryOf(statKey);
     const is3d = x !== undefined && y !== undefined && z !== undefined;
+    const loop = !!opts?.loop;
     let stopped = false;
     let source: AudioBufferSourceNode | null = null;
+    // Live volume: kept across the async decode so setVolume before start is not lost.
+    let liveVol = vol;
+    let gainNode: GainNode | null = null;
 
     void this.buffer(path).then((buf) => {
       if (!this.ctx || !this.rootGain || stopped) return;
       const src = ctx.createBufferSource();
       source = src;
       src.buffer = buf;
+      src.loop = loop;
       src.playbackRate.value = Math.min(2, Math.max(0.5, pitch));
       const gain = ctx.createGain();
-      gain.gain.value = vol;                    // vanilla calculateVolume: clamp(volume)*category*master
+      gainNode = gain;
+      gain.gain.value = liveVol;               // vanilla calculateVolume: clamp(volume)*category*master
       if (is3d) {
         const panner = ctx.createPanner();
         panner.panningModel = 'equalpower';
@@ -254,6 +269,10 @@ export class SoundEngine {
         if (source) {
           try { source.stop(); } catch { /* already ended */ }
         }
+      },
+      setVolume(v: number) {
+        liveVol = clamp01(v);
+        if (gainNode) gainNode.gain.value = liveVol;
       },
     };
   }

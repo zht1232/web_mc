@@ -131,6 +131,15 @@ export class PostProcessor {
   private depthCopyTex: WebGLTexture | null = null;
   private depthCopyFbo: WebGLFramebuffer | null = null;
   private depthCopied = false;
+  /**
+   * Second copy taken AFTER the first-person hand pass. The composite blends the clouds over
+   * the final colour, so they must be occluded by the arm: CLOUD_FRAG terminates against this
+   * hand-inclusive depth (the pre-hand copy would report sky behind the arm and paint clouds
+   * on top of it).
+   */
+  private depthPostHandTex: WebGLTexture | null = null;
+  private depthPostHandFbo: WebGLFramebuffer | null = null;
+  private depthPostHandCopied = false;
   /** Opaque-scene colour snapshot for the water pass's screen-space reflections. */
   private waterColorTex: WebGLTexture | null = null;
   private waterColorFbo: WebGLFramebuffer | null = null;
@@ -417,6 +426,11 @@ export class PostProcessor {
     this.depthCopyTex = null;
     this.depthCopyFbo = null;
     this.depthCopied = false;
+    if (this.depthPostHandTex) gl.deleteTexture(this.depthPostHandTex);
+    if (this.depthPostHandFbo) gl.deleteFramebuffer(this.depthPostHandFbo);
+    this.depthPostHandTex = null;
+    this.depthPostHandFbo = null;
+    this.depthPostHandCopied = false;
     this.ldrFbo = null;
     this.ldrTex = null;
     this.mips = [];
@@ -516,6 +530,21 @@ export class PostProcessor {
         this.depthCopyFbo = null;
         this.depthCopyTex = null;
       }
+      // Post-hand copy for the cloud pass (same lifecycle as the pre-hand copy).
+      if (this.depthPostHandTex) gl.deleteTexture(this.depthPostHandTex);
+      if (this.depthPostHandFbo) gl.deleteFramebuffer(this.depthPostHandFbo);
+      this.depthPostHandTex = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, this.depthPostHandTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, this.width, this.height, 0,
+        gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      this.depthPostHandFbo = gl.createFramebuffer()!;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.depthPostHandFbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.depthPostHandTex, 0);
+      gl.drawBuffers([gl.NONE]);
     }
 
     // --- LDR intermediate for the FXAA pass
@@ -592,6 +621,7 @@ export class PostProcessor {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     this.sceneBound = true;
     this.depthCopied = false;
+    this.depthPostHandCopied = false;
     this.volumetricUsed = false;
     this.cloudsUsed = false;
     return true;
@@ -618,9 +648,55 @@ export class PostProcessor {
   /** True once captureDepth() ran this frame (the composite pass samples the copy). */
   get hasDepthCopy(): boolean { return this.depthCopied && this.depthCopyTex !== null; }
 
+  /**
+   * Snapshots the depth AFTER the first-person hand pass so the volumetric clouds are occluded
+   * by the arm (the pre-hand copy only knows the world). Call from Game.render right after the
+   * hand pass, before endScene().
+   */
+  capturePostHandDepth(): void {
+    if (!this.enabled || !this.depthTextureOk || !this.sceneFbo || !this.depthCopied) return;
+    if (!this.cloudsEnabled || this.cloudsStrength <= 0) return;
+    if (!this.depthPostHandTex && this.width > 0 && this.height > 0) {
+      const gl = this.gl;
+      const tex = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, this.width, this.height, 0,
+        gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const fbo = gl.createFramebuffer()!;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFbo);
+      this.depthPostHandTex = tex;
+      this.depthPostHandFbo = fbo;
+    }
+    if (!this.depthPostHandFbo) return;
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.sceneFbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.depthPostHandFbo);
+    gl.blitFramebuffer(0, 0, this.width, this.height, 0, 0, this.width, this.height,
+      gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFbo);
+    this.depthPostHandCopied = true;
+  }
+
   /** Opaque-scene colour/depth snapshots for the water reflection shader (null when disabled). */
   get waterColor(): WebGLTexture | null { return this.waterColorTex; }
   get waterDepth(): WebGLTexture | null { return this.depthCopyTex; }
+
+  /**
+   * Scene depth for the post-composite weather pass. Weather is drawn after the volumetric
+   * clouds so clouds cannot paint over rain; the default framebuffer has no scene depth, so
+   * the weather shader compares its clip depth against this texture and discards occluded
+   * columns. Prefer the post-hand copy so the first-person arm occludes rain as well.
+   */
+  get weatherDepth(): WebGLTexture | null {
+    if (this.depthPostHandCopied && this.depthPostHandTex) return this.depthPostHandTex;
+    return this.depthCopied ? this.depthCopyTex : null;
+  }
   get blackTexture(): WebGLTexture { return this.blackTex; }
   get targetWidth(): number { return this.width; }
   get targetHeight(): number { return this.height; }
@@ -857,8 +933,16 @@ export class PostProcessor {
     gl.viewport(0, 0, this.cloudWidth, this.cloudHeight);
     this.clouds.use();
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.depthCopyTex);
+    // Post-hand copy (hand + cleared depth elsewhere) min'd against the pre-hand copy
+    // (terrain) inside CLOUD_FRAG: neither copy alone is complete because the hand pass
+    // clears the shared depth buffer like vanilla. When the post-hand capture did not run
+    // both samplers read the pre-hand copy and min() is an identity.
+    gl.bindTexture(gl.TEXTURE_2D,
+      (this.depthPostHandCopied && this.depthPostHandTex) ? this.depthPostHandTex : this.depthCopyTex);
     this.clouds.set1i('uDepth', 0);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, this.depthCopyTex);
+    this.clouds.set1i('uDepthPre', 4);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, params.noise);
     this.clouds.set1i('uCloudNoise', 1);

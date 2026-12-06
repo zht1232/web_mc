@@ -2,16 +2,12 @@
 // Sources: VideoSettingsScreen.java (OptionsList with renderDistance, FOV,
 // gamma, guiScale, graphicsMode, smoothLighting, vsync, viewBobbing,
 // framerateLimit), Options.java (Option instances / value ranges).
-// Browser additions: a "画质档位" (shader quality) cycle and a shaders on/off
-// toggle, both bridged to window.__mc.renderer.shaderQuality by the main agent.
+// Browser additions: TAA / dynamic resolution / vegetation sway and one entry point into the
+// shader-pack config. The shader quality + master toggle live in ShaderConfigScreen only; they
+// used to be duplicated here, so the same setting had two different-looking entry points.
 
 import { OptionsSubScreen, OPTIONS_BUTTON_WIDTH } from './OptionsSubScreen.js';
-import {
-  getOptionNumber, getOptionBoolean, setOption,
-  getShaderQuality, setShaderQuality,
-  getShadersEnabled, setShadersEnabled,
-  SHADER_QUALITY_LEVELS,
-} from '../../OptionsBridge.js';
+import { getOptionNumber, getOptionBoolean, setOption } from '../../OptionsBridge.js';
 
 const GUI_SCALES = [0, 1, 2, 3, 4] as const;
 const GRAPHICS = ['Fast', 'Fancy'] as const;
@@ -59,31 +55,29 @@ export class VideoSettingsScreen extends OptionsSubScreen {
     this.addToggle(col1, this.gridRowY(2), this.t('options.ao'), getOptionBoolean(deps, 'smoothLighting', true),
       (v) => setOption(deps, 'smoothLighting', v));
 
-    // 画质档位 + 光影开关 (browser-specific, wired to window.__mc.renderer).
-    const quality = getShaderQuality(deps);
-    this.addCycle(col0, this.gridRowY(3), w, this.t('options.shaderQuality'), SHADER_QUALITY_LEVELS,
-      (SHADER_QUALITY_LEVELS as readonly string[]).includes(quality) ? quality : 'high',
-      (v) => this.t(`options.shaderQuality.${v}`), (v) => setShaderQuality(deps, v));
-    this.addToggle(col1, this.gridRowY(3), this.t('options.shaders'), getShadersEnabled(deps),
-      (v) => setShadersEnabled(deps, v));
+    // 光影开关/画质档位 moved to the shader-pack config screen: one entry point only.
 
     // VSync, view bobbing, framerate limit.
-    this.addToggle(col0, this.gridRowY(4), this.t('options.vsync'), getOptionBoolean(deps, 'vsync', true),
+    this.addToggle(col0, this.gridRowY(3), this.t('options.vsync'), getOptionBoolean(deps, 'vsync', true),
       (v) => setOption(deps, 'vsync', v));
-    this.addToggle(col1, this.gridRowY(4), this.t('options.viewBobbing'), getOptionBoolean(deps, 'viewBobbing', true),
+    this.addToggle(col1, this.gridRowY(3), this.t('options.viewBobbing'), getOptionBoolean(deps, 'viewBobbing', true),
       (v) => setOption(deps, 'viewBobbing', v));
 
-    this.addCycle(col0, this.gridRowY(5), w, this.t('options.framerateLimit'), FPS_LIMITS,
+    this.addCycle(col0, this.gridRowY(4), w, this.t('options.framerateLimit'), FPS_LIMITS,
       (FPS_LIMITS as readonly number[]).includes(getOptionNumber(deps, 'maxFps', 120)) ? getOptionNumber(deps, 'maxFps', 120) : 120,
       (v) => `${v}`, (v) => setOption(deps, 'maxFps', v));
 
     // Browser-specific image-quality switches: TAA jitter and waving foliage are the
     // two sources of distant "shimmer"; both default off.
-    this.addToggle(col1, this.gridRowY(5), this.t('options.taa'),
+    this.addToggle(col1, this.gridRowY(4), this.t('options.taa'),
       getOptionBoolean(deps, 'taa', false), (v) => setOption(deps, 'taa', v));
-    this.addToggle(col0, this.gridRowY(6), this.t('options.dynamicResolution'),
+    this.addToggle(col0, this.gridRowY(5), this.t('options.dynamicResolution'),
       getOptionBoolean(deps, 'dynamicResolution', true), (v) => setOption(deps, 'dynamicResolution', v));
-    this.addToggle(col1, this.gridRowY(6), this.t('options.vegetationSway'),
+    this.addToggle(col1, this.gridRowY(5), this.t('options.vegetationSway'),
       getOptionBoolean(deps, 'vegetationSway', false), (v) => setOption(deps, 'vegetationSway', v));
+
+    // Complementary-style shader-pack config screen (ShaderConfigScreen).
+    this.addButton(col0, this.gridRowY(6), w, this.t('options.shaderPack'),
+      () => this.open('shaderConfig'));
   }
 }

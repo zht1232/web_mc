@@ -14,6 +14,10 @@ import type { ClientLevel } from '../../level/ClientLevel.js';
 
 export class Slime extends Monster {
   private hopCooldown = 0;
+  /** Vanilla Slime.squish: landing squash eased back to 0 (SlimeRenderer.scale). */
+  squish = 0;
+  oSquish = 0;
+  private squishTarget = 0;
 
   constructor(level: ClientLevel, type: EntityType = entityType('slime')) {
     super(type, level);
@@ -25,6 +29,14 @@ export class Slime extends Monster {
 
   /** Vanilla Slime.tick: hop periodically; the travel code applies gravity. */
   tick(): void {
+    this.oSquish = this.squish;
+    this.squish += (this.squishTarget - this.squish) * 0.5;
+    this.squishTarget *= 0.6;
+    // Landing impact: Entity.wasOnGround holds last tick's ground state, and the
+    // pre-move vy only survives here (move zeroes it on touchdown).
+    const fallSpeed = this.vy;
+    const wasGround = this.wasOnGround;
+
     if (this.onGround && this.hopCooldown-- <= 0) {
       const t = this.target;
       const r = this.getRandom();
@@ -47,5 +59,6 @@ export class Slime extends Monster {
       if (t && t.isAlive() && this.distanceToSqr(t.getX(), t.getY(), t.getZ()) < 4) this.doHurtTarget(t);
     }
     super.tick();
+    if (this.onGround && !wasGround && fallSpeed < -0.1) this.squishTarget = -0.5;
   }
 }

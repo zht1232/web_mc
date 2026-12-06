@@ -1296,12 +1296,17 @@ class SectionMesher {
 
     const tex = this.models.textureIndex.get(lava ? 'block/lava_still' : 'block/water_still') ?? 0;
 
-    // tint: water uses the biome water colour (tint index 0), lava has no tint source
+    // tint: water uses the biome water colour (tint index 0), lava has no tint source.
+    // FluidRenderer tints by the FLUID, not the host block: a waterlogged seagrass/kelp/
+    // fence block resolves through blockTintInt by its own name and has no tint source
+    // there -> white, which read as pale/teal patches on the water above seagrass.
+    // Route waterlogged fluids through the water state so they get the biome water colour.
     let tr = 255;
     let tg = 255;
     let tb = 255;
     if (!lava) {
-      const rgb = this.input.tints.tint(state, 0, x, this.input.originY + y, z);
+      const tintState = kind === 1 ? this.mc.stateOf('water') : state;
+      const rgb = this.input.tints.tint(tintState, 0, x, this.input.originY + y, z);
       tr = clamp255(Math.round(rgb[0] * 255));
       tg = clamp255(Math.round(rgb[1] * 255));
       tb = clamp255(Math.round(rgb[2] * 255));

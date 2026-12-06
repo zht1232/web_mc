@@ -24,6 +24,7 @@
 // infinite distance and is drawn before terrain), then restores the default state.
 
 import { GlProgram, cameraBasis, mat4Mul } from '../gl/Gl.js';
+import type { SkyState } from '../../EnvironmentLighting.js';
 import { LegacyRandomSource } from '../../../vanilla/core/Random.js';
 import {
   MOON_SIZE,
@@ -42,6 +43,7 @@ import { CelestialBodies } from './CelestialBodies.js';
 import { argbFromRgb, computeFogColor } from './FogState.js';
 import {
   BAYER_GLSL, COMPLEMENT_SKY_GLSL, complementSkyUniforms, setComplementSkyUniforms,
+  type ComplementSkyUniforms,
 } from './ComplementSky.js';
 
 const SKY_VS = `#version 300 es
@@ -158,10 +160,14 @@ uniform mat4 uViewProj;
 uniform mat4 uModel;
 uniform vec3 uCamPos;
 out vec2 vUV;
+out vec3 vWorldDir;
 void main() {
   vec3 world = uCamPos + (uModel * vec4(aPos, 1.0)).xyz;
   gl_Position = uViewProj * vec4(world, 1.0);
   vUV = aUV;
+  // Direction from the camera to the vertex (the quad is centred on the body, so this is
+  // the view direction toward the celestial body, used by the horizon factor).
+  vWorldDir = (uModel * vec4(aPos, 1.0)).xyz;
 }`;
 
 // core/position_tex.fsh: fragColor = texture(Sampler0, uv) * ColorModulator
@@ -174,10 +180,35 @@ in vec2 vUV;
 uniform sampler2D uTex;
 uniform float uAlpha;
 uniform float uFlipUV;   // 1 = moon (buildMoonPhases mirrors both UV axes vs. the sun)
+// SUN_MOON_STYLE 1 (pack default) tint, transcribed from program/gbuffers_skytextured.glsl
+// (55-90): the vanilla textured quads are re-graded so the sun burns into bloom and the moon
+// keeps its cool grey. uSunVisibility/uNoonFactor/uRainFactor come from complementSkyUniforms.
+uniform float uIsSun;        // 1 = sun quad, 0 = moon quad
+uniform float uSunVisibility;
+uniform float uNoonFactor;
+uniform float uRainFactor;
+in vec3 vWorldDir;           // camera -> fragment (world, unnormalized); VdotU needs dir.y
 out vec4 fragColor;
+// lib/util/commonFunctions.glsl GetHorizonFactor with SUN_MOON_HORIZON defined.
+float horizonFactor(float XdotU) {
+  float h = clamp((XdotU + 0.1) * 10.0, 0.0, 1.0);
+  h *= h;
+  return h * h * (3.0 - 2.0 * h);
+}
 void main() {
   vec2 uv = uFlipUV > 0.5 ? vec2(1.0 - vUV.x, 1.0 - vUV.y) : vUV;
   vec4 c = texture(uTex, uv);
+  float VdotU = normalize(vWorldDir).y;
+  if (uIsSun > 0.5) {
+    c.rgb = vec3(pow(dot(c.rgb, c.rgb) * 0.45, 6.0 - 5.0 * uRainFactor));
+    c.rgb *= mix(vec3(1.1, 0.55, 0.0), vec3(0.35), uRainFactor * 0.75) * 4.5;
+    c.rgb *= 0.25 + 0.75 * uSunVisibility * uSunVisibility + 0.5 * uNoonFactor;
+  } else {
+    c.rgb *= smoothstep(0.0, 1.0, min(length(c.rgb), 1.0)) * 1.3;
+  }
+  c.rgb *= horizonFactor(VdotU);
+  // HDR: the graded sun regularly exceeds 1.0 so the bloom pass picks it up, exactly like
+  // the pack writing gbuffers output into the HDR colortex.
   fragColor = vec4(c.rgb, uAlpha);
 }`;
 
@@ -259,11 +290,12 @@ export class SkyRenderer {
   /** Moon phase override (0..7); render(..., level) overrides it when present. */
   moonPhase = 0;
   /**
-   * SUN_MOON_STYLE 2: the pack draws both bodies procedurally in the sky shader (soft disc +
-   * atmospheric glow + phase crescent) instead of the vanilla textured quads. Falls back to
-   * `textured` while no noise texture is bound (the moon surface samples it).
+   * SUN_MOON_STYLE 1 (the pack's shipped default): the vanilla textured quads with the pack's
+   * gbuffers_skytextured grading (bloom-hot sun, 8 moon phase textures). 'procedural' keeps the
+   * older SUN_MOON_STYLE 2 port (soft disc + crescent drawn inside the sky pass), which needs
+   * `noiseTexture`; it silently falls back to 'textured' while no noise texture is bound.
    */
-  celestialStyle: 'procedural' | 'textured' = 'procedural';
+  celestialStyle: 'procedural' | 'textured' = 'textured';
   /** lib/textures/noise.png equivalent (TextureManager.noise) for the procedural moon surface. */
   noiseTexture: WebGLTexture | null = null;
   /** visual/sky_fog_end_distance, clipped by the render distance like FogRenderer does. */
@@ -393,7 +425,10 @@ export class SkyRenderer {
    * @param timeOfDay  dayTime / 24000 (0 = sunrise, 0.25 = noon, 0.75 = midnight)
    * @param camera  camera for the basis vectors and the celestial centre
    * @param rainLevel  current rain strength (0..1); alpha of the sun/moon
-   * @param level  optional, kept for interface compatibility (SkyState is derived from timeOfDay)
+   * @param level  optional, supplies the moon phase / horizon height
+   * @param skyStateOverride  the caller's already weather-adjusted SkyState. Game computes it
+   *   once per frame (rain/thunder/biome/brightness); recomputing it from timeOfDay here dropped
+   *   the rain layer, which is why a rainy sky kept its clear-sky colours.
    */
   render(
     view: Float32Array,
@@ -402,6 +437,7 @@ export class SkyRenderer {
     camera: CameraLike,
     rainLevel: number,
     level?: LevelLike | null,
+    skyStateOverride?: SkyState,
   ): void {
     const gl = this.gl;
     if (!this.skyProgram || !this.quadVao) return;
@@ -410,7 +446,7 @@ export class SkyRenderer {
       (camera.yaw * Math.PI) / 180, (camera.pitch * Math.PI) / 180,
     );
 
-    const sky = skyStateFor(timeOfDay);
+    const sky = skyStateOverride ?? skyStateFor(timeOfDay);
     const rain = Math.min(1, Math.max(0, rainLevel));
     const rainBrightness = 1 - rain;                       // SkyRenderState.rainBrightness
     const skyFogEnd = Math.max(1, this.skyFogEnd);
@@ -480,7 +516,8 @@ export class SkyRenderer {
     this.skyProgram.set1i('uNoise', 1);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.noiseTexture ?? this.bodies.sun);
-    setComplementSkyUniforms(this.skyProgram, complementSkyUniforms(sky, rain));
+    const cu = complementSkyUniforms(sky, rain);
+    setComplementSkyUniforms(this.skyProgram, cu);
     gl.bindVertexArray(this.quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
@@ -491,7 +528,7 @@ export class SkyRenderer {
     const sunAngle = sky.sunAngleDeg * (Math.PI / 180);
     if (!useProcedural) {
       celestialModelMatrix(sunAngle, this.opts.sunScale, this.opts.celestialDistance, this.model);
-      this.drawCelestial(this.bodies.sun, false, rainBrightness, camera);
+      this.drawCelestial(this.bodies.sun, false, rainBrightness, camera, 1, cu);
     }
 
     // MOON_PHASE comes from the MOON timeline (24 000 * 8 tick period), so it needs the
@@ -499,7 +536,7 @@ export class SkyRenderer {
     const moonAngle = sky.moonAngleDeg * (Math.PI / 180);
     if (!useProcedural) {
       celestialModelMatrix(moonAngle, this.opts.moonScale, this.opts.celestialDistance, this.model);
-      this.drawCelestial(this.bodies.moonTexture(phase), true, rainBrightness, camera);
+      this.drawCelestial(this.bodies.moonTexture(phase), true, rainBrightness, camera, 0, cu);
     }
 
     if (sky.starBrightness > 0 && this.starProgram && this.starVao && this.starVertexCount > 0) {
@@ -540,6 +577,8 @@ export class SkyRenderer {
     flipUV: boolean,
     alpha: number,
     camera: CameraLike,
+    isSun: 0 | 1,
+    cu: ComplementSkyUniforms,
   ): void {
     if (!tex || !this.celestialProgram || !this.celestialVao) return;
     const gl = this.gl;
@@ -549,6 +588,10 @@ export class SkyRenderer {
     this.celestialProgram.set3f('uCamPos', camera.x, camera.y, camera.z);
     this.celestialProgram.set1f('uAlpha', Math.max(0, Math.min(1, alpha)));
     this.celestialProgram.set1f('uFlipUV', flipUV ? 1 : 0);
+    this.celestialProgram.set1f('uIsSun', isSun);
+    this.celestialProgram.set1f('uSunVisibility', cu.uSunVisibility);
+    this.celestialProgram.set1f('uNoonFactor', cu.uNoonFactor);
+    this.celestialProgram.set1f('uRainFactor', cu.uRainFactor);
     this.celestialProgram.set1i('uTex', 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex);

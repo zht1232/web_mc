@@ -1,9 +1,10 @@
-// GLSL for the batched entity pass. Vertex layout (stride 12 floats = 48 bytes):
+// GLSL for the batched entity pass. Vertex layout (stride 13 floats = 52 bytes):
 //   0: aPos     vec3  world position
 //   1: aUV      vec2  texture UV (0..1)
 //   2: aTint    vec3  face shade * per-entity colour
 //   3: aLight   vec2  (sky, block) light levels 0..15 — see note below
 //   4: aOverlay vec2  (redness, alpha) — vanilla OverlayTexture hurt / white flash
+//   5: aAlpha   float per-part opacity (slime outer shell 180/255; 1 otherwise)
 //
 // Light map: the shared 16x16 RGBA lightmap has x = BLOCK light, y = SKY light
 // (core/lightmap.fsh), so the sample is aLight.yx exactly like the terrain pass.
@@ -28,6 +29,7 @@ layout(location = 1) in vec2 aUV;
 layout(location = 2) in vec3 aTint;
 layout(location = 3) in vec2 aLight;
 layout(location = 4) in vec2 aOverlay;
+layout(location = 5) in float aAlpha;
 
 uniform mat4 uViewProj;
 
@@ -36,6 +38,7 @@ out vec3 vTint;
 out vec2 vLight;
 out vec2 vOverlay;
 out vec3 vWorldPos;
+out float vAlpha;
 
 void main() {
   gl_Position = uViewProj * vec4(aPos, 1.0);
@@ -44,6 +47,7 @@ void main() {
   vLight = aLight;
   vOverlay = aOverlay;
   vWorldPos = aPos;
+  vAlpha = aAlpha;
 }`;
 
 export const ENTITY_FRAG = `#version 300 es
@@ -54,6 +58,7 @@ in vec3 vTint;
 in vec2 vLight;
 in vec2 vOverlay;
 in vec3 vWorldPos;
+in float vAlpha;
 
 uniform sampler2D uTex;
 uniform sampler2D uLightmap;
@@ -97,7 +102,7 @@ void main() {
   );
   color = mix(color, uFogColor, fogValue);
 
-  fragColor = vec4(color, c.a);
+  fragColor = vec4(color, c.a * vAlpha);
 }`;
 
 // ---------------------------------------------------------------------------

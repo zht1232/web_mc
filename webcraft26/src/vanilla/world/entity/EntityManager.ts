@@ -131,6 +131,12 @@ export class EntityManager implements MobWorld {
    * frozen until the player comes back. The renderer already culls at 96 blocks.
    */
   simulationDistance = 128;
+  /**
+   * Vanilla Options.simulationDistance (in chunks): only chunks within this Chebyshev
+   * radius of the player's chunk tick entities and run the natural-spawn pass.
+   * Chunk loading / rendering is unaffected. Wired from Game.options.simDistance.
+   */
+  simDistance = 10;
   private readonly spawnInterval: number;
   private readonly chunksPerTick: number;
 
@@ -314,10 +320,16 @@ export class EntityManager implements MobWorld {
    * spawn for chunks seen for the first time (NaturalSpawner.spawnMobsForChunkGeneration).
    */
   syncChunks(chunks: Iterable<readonly [number, number]>): void {
+    const p = this.playerTarget;
+    const pcx = p ? Math.floor(p.x) >> 4 : 0;
+    const pcz = p ? Math.floor(p.z) >> 4 : 0;
     this.activeChunks.clear();
     for (const [cx, cz] of chunks) {
       this.activeChunks.add(chunkKey(cx, cz));
       if (!this.knownChunks.has(chunkKey(cx, cz))) {
+        // The chunk-generation creature pass runs only inside the simulation distance;
+        // the chunk stays "unknown" so the pass still fires once the player gets close.
+        if (Math.max(Math.abs(cx - pcx), Math.abs(cz - pcz)) > this.simDistance) continue;
         this.knownChunks.add(chunkKey(cx, cz));
         if (this.spawnConfigLoaded) this.spawnCreaturesInChunk(cx, cz);
       }
@@ -359,6 +371,8 @@ export class EntityManager implements MobWorld {
     const px = p ? p.x : 0, py = p ? p.y : 0, pz = p ? p.z : 0;
     const despawn2 = this.despawnDistance * this.despawnDistance;
     const sim2 = this.simulationDistance * this.simulationDistance;
+    const pcx = p ? Math.floor(p.x) >> 4 : 0;
+    const pcz = p ? Math.floor(p.z) >> 4 : 0;
     const cullByChunk = this.activeChunks.size > 0;
 
     for (let i = 0; i < this.entities.length; i++) {
@@ -374,8 +388,12 @@ export class EntityManager implements MobWorld {
         e.remove(); continue;
       }
       // Outside the simulation distance: no AI/physics/age (vanilla does not tick
-      // entities in non-simulated chunks either).
-      if (p && e.distanceToSqr(px, py, pz) > sim2) continue;
+      // entities in non-simulated chunks either). Chunk-based radius like vanilla's
+      // simulation distance; the legacy block radius stays as an upper bound.
+      if (p && (e.distanceToSqr(px, py, pz) > sim2
+        || Math.max(Math.abs((Math.floor(e.x) >> 4) - pcx), Math.abs((Math.floor(e.z) >> 4) - pcz)) > this.simDistance)) {
+        continue;
+      }
       e.tick();
     }
 
@@ -491,9 +509,20 @@ export class EntityManager implements MobWorld {
    */
   private tryNaturalSpawn(): void {
     if (!this.spawnConfigLoaded || this.activeChunks.size === 0 || !this.playerTarget) return;
+    // Only chunks inside the simulation distance run the spawn pass (vanilla
+    // ServerChunkCache#tickChunks walks collectSpawningChunks, already sim-limited).
+    const pcx = Math.floor(this.playerTarget.x) >> 4;
+    const pcz = Math.floor(this.playerTarget.z) >> 4;
+    const keys: number[] = [];
+    for (const k of this.activeChunks) {
+      const cx = Math.floor(k / 65536) - 32768;
+      const cz = (k % 65536) - 32768;
+      if (Math.max(Math.abs(cx - pcx), Math.abs(cz - pcz)) <= this.simDistance) keys.push(k);
+    }
+    if (keys.length === 0) return;
     this.spawnStats.passes++;
     const persistent = this.tickCounter % PERSISTENT_SPAWN_INTERVAL === 0;
-    const spawnableChunkCount = this.activeChunks.size;
+    const spawnableChunkCount = keys.length;
 
     // Per-category entity counts: global cap is category cap * chunks / 289,
     // the per-player local cap is the raw category cap (LocalMobCapCalculator).
@@ -512,10 +541,8 @@ export class EntityManager implements MobWorld {
       }
     }
 
-    // A deterministic random subset of the active chunks, like
+    // A deterministic random subset of the (sim-limited) active chunks, like
     // Util.shuffle(chunkMap.collectSpawningChunks(...)).
-    const keys: number[] = [];
-    for (const k of this.activeChunks) keys.push(k);
     let budget = Math.min(this.chunksPerTick, keys.length);
     while (budget-- > 0) {
       const key = keys[this.random.nextInt(keys.length)];

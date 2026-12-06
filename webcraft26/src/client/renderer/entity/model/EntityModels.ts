@@ -23,9 +23,9 @@ const EIGHTH_PI = Math.PI / 8;
 function B(x: number, y: number, z: number, w: number, h: number, d: number, u: number, v: number, mirror = false, grow = 0): BoxDef {
   return { x, y, z, w, h, d, u, v, mirror, grow };
 }
-interface PoseOpts { rx?: number; ry?: number; rz?: number }
+interface PoseOpts { rx?: number; ry?: number; rz?: number; alpha?: number; tint?: readonly [number, number, number] }
 function P(name: string, x: number, y: number, z: number, boxes: BoxDef[], o: PoseOpts = {}, children?: PartDef[]): PartDef {
-  return { name, pose: { x, y, z, ...o }, boxes, children };
+  return { name, pose: { x, y, z, rx: o.rx, ry: o.ry, rz: o.rz }, boxes, children, alpha: o.alpha, tint: o.tint };
 }
 function makeModel(texW: number, texH: number, children: PartDef[]): ModelDef {
   return { texW, texH, children };
@@ -631,19 +631,35 @@ function zombieArmsAnim(model: BakedModel, ctx: AnimContext): void {
 /**
  * Source: net.minecraft.client.model.monster.slime.SlimeModel (64x32).
  *
- * The renderer has no translucent pass: the outer shell (texOffs(0,0), alpha
- * 180/255) is drawn opaque and the inner-layer eyes/mouth are moved one texel
- * forward so they stay visible in front of the shell. The inner cube itself is
- * omitted (it would be fully hidden). Squish is not simulated in the port; the
- * Slime entity's scale = 2 reproduces AbstractCubeMobRenderer size scaling for
- * the port's single size-2 slime (a 1-block cube).
+ * Vanilla renders two LayerDefinitions: the INNER cube (6x6x6, texOffs(0,16))
+ * carries the eyes/mouth (texOffs(32,0/4/8)) and is drawn opaque, then the
+ * OUTER shell (8x8x8, texOffs(0,0)) is drawn translucent (alpha 180/255) over
+ * it — the classic see-through green skin. Both layers live in one baked model
+ * here: parts are ordered core -> eyes -> mouth -> shell so the shell blends
+ * over the opaque core (the entity pass enables alpha blending). The part
+ * boxes are the vanilla `addBox` values; the port's entity.scale = 2
+ * reproduces AbstractCubeMobRenderer size scaling for the size-2 slime (a
+ * 1-block cube).
  */
 export const SlimeModel: BakedModel = bakeModel(makeModel(64, 32, [
-  P('cube', 0, 0, 0, [B(-4, 16, -4, 8, 8, 8, 0, 0)], {}, [
-    P('right_eye', 0, 0, 0, [B(-3.25, 18, -4.5, 2, 2, 2, 32, 0)]),
-    P('left_eye', 0, 0, 0, [B(1.25, 18, -4.5, 2, 2, 2, 32, 4)]),
-    P('mouth', 0, 0, 0, [B(0, 21, -4.5, 1, 1, 1, 32, 8)]),
-  ]),
+  P('inner_core', 0, 0, 0, [B(-3, 17, -3, 6, 6, 6, 0, 16)]),
+  P('right_eye', 0, 0, 0, [B(-3.25, 18, -3.5, 2, 2, 2, 32, 0)]),
+  P('left_eye', 0, 0, 0, [B(1.25, 18, -3.5, 2, 2, 2, 32, 4)]),
+  P('mouth', 0, 0, 0, [B(0, 21, -3.5, 1, 1, 1, 32, 8)]),
+  P('outer_shell', 0, 0, 0, [B(-4, 16, -4, 8, 8, 8, 0, 0)], { alpha: 180 / 255 }),
+]));
+
+/**
+ * The same geometry with an OPAQUE shell: MagmaCubeModel shares SlimeModel's
+ * layer definition but every layer is opaque (magma cube texture has no
+ * translucency).
+ */
+export const SlimeOpaqueModel: BakedModel = bakeModel(makeModel(64, 32, [
+  P('inner_core', 0, 0, 0, [B(-3, 17, -3, 6, 6, 6, 0, 16)]),
+  P('right_eye', 0, 0, 0, [B(-3.25, 18, -3.5, 2, 2, 2, 32, 0)]),
+  P('left_eye', 0, 0, 0, [B(1.25, 18, -3.5, 2, 2, 2, 32, 4)]),
+  P('mouth', 0, 0, 0, [B(0, 21, -3.5, 1, 1, 1, 32, 8)]),
+  P('outer_shell', 0, 0, 0, [B(-4, 16, -4, 8, 8, 8, 0, 0)]),
 ]));
 
 /**

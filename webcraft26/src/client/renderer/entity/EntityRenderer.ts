@@ -71,8 +71,8 @@ export function stackId(stack: MainHandStack | null | undefined): string {
   return stack.id ?? '';
 }
 
-/** floats per entity vertex: pos3 uv2 tint3 light2 overlay2 */
-export const FLOATS_PER_VERTEX = 12;
+/** floats per entity vertex: pos3 uv2 tint3 light2 overlay2 alpha1 */
+export const FLOATS_PER_VERTEX = 13;
 
 /** A set of per-texture growable buffers; concatenated into one VBO at draw time. */
 export class EntityBatch {
@@ -102,6 +102,7 @@ export class EntityBatch {
   push(
     texId: number, x: number, y: number, z: number, u: number, v: number,
     r: number, g: number, b: number, sky: number, block: number, ovR: number, ovA: number,
+    a: number,
   ): void {
     this.ensure(texId, FLOATS_PER_VERTEX);
     const arr = this.buckets[texId];
@@ -111,6 +112,7 @@ export class EntityBatch {
     arr[o + 5] = r; arr[o + 6] = g; arr[o + 7] = b;
     arr[o + 8] = sky; arr[o + 9] = block;
     arr[o + 10] = ovR; arr[o + 11] = ovA;
+    arr[o + 12] = a;
     this.lengths[texId] = o + FLOATS_PER_VERTEX;
   }
 }
@@ -287,8 +289,9 @@ export abstract class EntityRenderer<T extends Entity = Entity> {
   /** Extra rotation about X after yaw (radians), e.g. arrow pitch. Default 0. */
   getRotX(_e: T): number { return 0; }
 
-  /** Extra uniform scale applied after the entity rotation (CreeperRenderer.scale). */
-  getExtraScale(_e: T, _out: Float64Array): void { _out[0] = 1; _out[1] = 1; _out[2] = 1; }
+  /** Extra uniform scale applied after the entity rotation (CreeperRenderer.scale,
+   *  SlimeRenderer.scale). partialTick lets squish interpolation stay vanilla-exact. */
+  getExtraScale(_e: T, _out: Float64Array, _partialTick = 0): void { _out[0] = 1; _out[1] = 1; _out[2] = 1; }
 
   /** White overlay progress 0..1 (CreeperRenderer.getWhiteOverlayProgress). 0 = none. */
   getWhiteOverlay(_e: T): number { return 0; }
@@ -322,7 +325,7 @@ export abstract class EntityRenderer<T extends Entity = Entity> {
     const rx = e.xo + (e.x - e.xo) * partialTick;
     const ry = e.yo + (e.y - e.yo) * partialTick;
     const rz = e.zo + (e.z - e.zo) * partialTick;
-    this.getExtraScale(e, mExtra);
+    this.getExtraScale(e, mExtra, partialTick);
     const entityScale = e.scale;
 
     // T(pos) * S(scale) * RY(180 - bodyRot) * RX(pitch) * RZ(death) * ROOT
@@ -526,6 +529,8 @@ export abstract class EntityRenderer<T extends Entity = Entity> {
       const pr = pt ? t0 * pt[0] : t0;
       const pg = pt ? t1 * pt[1] : t1;
       const pb = pt ? t2 * pt[2] : t2;
+      // Per-part opacity (slime outer shell 180/255); blended by the entity pass.
+      const pa = parts[i].alpha ?? 1;
       const mo = i * 12;
       const m00 = mats[mo], m01 = mats[mo + 1], m02 = mats[mo + 2], m03 = mats[mo + 3];
       const m10 = mats[mo + 4], m11 = mats[mo + 5], m12 = mats[mo + 6], m13 = mats[mo + 7];
@@ -539,7 +544,7 @@ export abstract class EntityRenderer<T extends Entity = Entity> {
           m20 * vx + m21 * vy + m22 * vz + m23,
           verts[k + 3], verts[k + 4],
           verts[k + 5] * pr, verts[k + 5] * pg, verts[k + 5] * pb,
-          sky, block, ovR, ovA,
+          sky, block, ovR, ovA, pa,
         );
       }
     }

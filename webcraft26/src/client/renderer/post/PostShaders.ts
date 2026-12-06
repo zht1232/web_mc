@@ -652,9 +652,13 @@ void main() {
  *     horizontal distance fade, alpha = sqrt(clamp(distanceRatio, 0, 0.75) * 1.33333)
  *   - sun shadow darkens samples inside the cascade (lightMult 0.25)
  *
- * Engine differences: the slab march is capped at 48 samples at half resolution, and the
- * scene depth copy terminates the ray so terrain occludes the clouds. The pack's gaux4
- * cloud-water texture is replaced by the generated field in TextureManager.cloudNoise.
+ * Engine differences: the slab march is capped at 64 samples at half resolution (stride /6,
+ * slightly denser than the pack's CLOUD_QUALITY 2 /8), and the
+ * scene depth copy terminates the ray so terrain occludes the clouds. Two depth copies are
+ * combined with min(): the pre-hand copy (terrain/entities/water) and the post-hand copy
+ * (hand + cleared depth elsewhere, hud projection) — the hand pass clears the shared depth
+ * buffer like vanilla GameRenderer.renderLevel, so neither copy alone is complete. The pack's
+ * gaux4 cloud-water texture is replaced by the generated field in TextureManager.cloudNoise.
  */
 export const CLOUD_FRAG = `#version 300 es
 precision highp float;
@@ -663,6 +667,7 @@ precision highp sampler2D;
 in vec2 vUV;
 
 uniform sampler2D uDepth;
+uniform sampler2D uDepthPre;
 uniform sampler2D uCloudNoise;
 uniform sampler2D uShadow0;
 uniform sampler2D uShadow1;
@@ -720,7 +725,10 @@ float cloudDensity(vec2 coord) {
   return texture(uCloudNoise, roundedCloudCoord(coord, CLOUD_ROUNDNESS)).b;
 }
 
-bool sampleCloudNoise(vec3 tracePos, out vec3 tracePosM) {
+// Signed margin against the isosurface threshold: > 0 = inside the cloud. Returning the
+// margin (instead of a bool) lets the march feather the alpha of samples that just crossed
+// the surface, which removes the jagged dithered silhouette at half resolution.
+float sampleCloudNoise(vec3 tracePos, out vec3 tracePosM) {
   tracePosM = modifyTracePos(tracePos);
   vec2 coord = roundedCloudCoord(tracePosM.xz, CLOUD_ROUNDNESS);
   float noise = texture(uCloudNoise, coord).b;
@@ -728,7 +736,7 @@ bool sampleCloudNoise(vec3 tracePos, out vec3 tracePosM) {
   threshold = threshold * threshold;
   threshold = threshold * threshold;
   threshold = threshold * threshold;
-  return noise > threshold * 0.5 + 0.25;
+  return noise - (threshold * 0.5 + 0.25);
 }
 
 float shadowTap(sampler2D map, vec2 uv, float z, float texel) {
@@ -759,7 +767,11 @@ float cloudSunVisibility(vec3 worldPos) {
 }
 
 void main() {
-  float depth = texture(uDepth, vUV).r;
+  // min() of the post-hand copy (hand + cleared depth = 1.0 elsewhere) and the pre-hand
+  // copy (terrain/entities/water): hand pixels pick the hand, every other pixel picks the
+  // world. The hand depth lives in the hud projection, so reconstructing world distance
+  // from it is bogus — but always very close, which is exactly what the march needs.
+  float depth = min(texture(uDepth, vUV).r, texture(uDepthPre, vUV).r);
   bool sky = depth >= 0.999999;
   vec4 clip = vec4(vUV * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
   vec4 world = uInvViewProj * clip;
@@ -785,7 +797,7 @@ void main() {
   if (exitT <= enter) { fragColor = vec4(0.0); return; }
 
   float span = exitT - enter;
-  int samples = clamp(int(span / 8.0), 8, 48);
+  int samples = clamp(int(span / 6.0), 8, 64);
   float stepLength = span / float(samples);
   vec3 traceAdd = dir * stepLength;
   vec3 tracePos = uCameraPos + dir * enter + traceAdd * dither;
@@ -796,7 +808,7 @@ void main() {
   float gradientNoise = fract(52.9829189 * fract(0.06711056 * gl_FragCoord.x
     + 0.00583715 * gl_FragCoord.y));
 
-  for (int i = 0; i < 48; i++) {
+  for (int i = 0; i < 64; i++) {
     if (i >= samples) break;
     tracePos += traceAdd;
     vec3 traceRel = tracePos - uCameraPos;
@@ -806,7 +818,8 @@ void main() {
     if (lTraceXZ > CLOUD_DISTANCE) break;
 
     vec3 tracePosM;
-    if (!sampleCloudNoise(tracePos, tracePosM)) continue;
+    float density = sampleCloudNoise(tracePos, tracePosM);
+    if (density <= 0.0) continue;
 
     float lightMult = cloudSunVisibility(tracePos);
     float shading = 1.0 - (higherAlt - tracePos.y) / CLOUD_TALLNESS;
@@ -834,6 +847,12 @@ void main() {
     colorSample = mix(cloudSkyColor, colorSample, fogFactor * 0.707);
 
     float alpha = sqrt(clamp(distanceRatio, 0.0, 0.75) * 1.33333);
+    // Edge feathering: samples that just crossed the isosurface fade out toward the next step,
+    // so the dithered ray entry produces a soft gradient band instead of hard half-res stairs.
+    vec3 nextPosM;
+    float nextDensity = sampleCloudNoise(tracePos + traceAdd, nextPosM);
+    float edge = nextDensity > 0.0 ? 1.0 : clamp(density / 0.03, 0.0, 1.0);
+    alpha *= 0.5 + 0.5 * edge;
     fragColor = vec4(colorSample, alpha);
     return;
   }

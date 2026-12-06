@@ -189,8 +189,12 @@ console.log('\nloot');
 
 const stone = loot['minecraft:stone'];
 check('minecraft:stone loot table exists', Boolean(stone));
-check('stone drops cobblestone first', stone?.drops?.[0]?.item === 'minecraft:cobblestone', stone?.drops?.[0]?.item);
-check('stone requires a tool', stone?.drops?.[0]?.requiresTool === true);
+// 2026-12-05: alternatives groups keep the vanilla JSON order now (the runtime picks the
+// first branch whose tool/silk gates pass), so the silk branch legitimately sits first.
+const stoneCobble = stone?.drops?.find((d) => d.item === 'minecraft:cobblestone');
+check('stone drops cobblestone (alternatives group, vanilla order)',
+  !!stoneCobble, stone?.drops?.map((d) => d.item).join(', '));
+check('stone requires a tool', stoneCobble?.requiresTool === true);
 check('stone has a silk-touch alternative', stone?.drops?.some((drop) => drop.silkTouch && drop.item === 'minecraft:stone'));
 check('every loot table keeps raw json for fallback',
   Object.keys(loot).length > 1000 && Object.values(loot).every((table) => table.raw));

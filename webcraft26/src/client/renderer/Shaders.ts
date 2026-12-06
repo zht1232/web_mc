@@ -381,6 +381,22 @@ void main() {
     }
   }
 
+  // Foliage directional sheen (conservative, total < 0.25): swaying vegetation carries its wind
+  // weight in vColor.a (SectionMesher.writeQuad), so (1 - vColor.a) > 0 marks leaves/plants —
+  // opaque geometry is always exactly 1. A view/sun rim term adds the pack's faint directional
+  // backlight to the foliage; uShadowDay and the sky-light mask keep night and caves dark and
+  // rain washes it out. Only the direct-lit look is tinted; the lightmap term is untouched.
+  if (uUseShadows == 1 && uTranslucent < 0.5 && uAlphaTest >= 0.25) {
+    float foliage = clamp(1.0 - vColor.a, 0.0, 1.0);
+    if (foliage > 0.004) {
+      vec3 viewDir = normalize(vWorldPos - uCameraPos);
+      float rim = pow(max(dot(viewDir, -uSunDir), 0.0), 3.0)
+        * 0.15 * uSunVisibility * (1.0 - uRainFactor * uRainFactor);
+      rim *= smoothstep(0.0, 0.55, vLight.x / 15.0) * uShadowDay;
+      color += albedo * uSunColor * rim * foliage;
+    }
+  }
+
   // Water: port of Complementary Reimagined r5.9.3 (lib/materials/materialMethods/reflections.glsl,
   // reflectionBackground.glsl, sky.glsl, water.glsl). The pack's shipped defaults are WATER_STYLE 1
   // and WATER_REFLECT_QUALITY 2, i.e. a flat mirror normal + 30-sample ray march with 6 refinements
@@ -443,7 +459,19 @@ void main() {
     float reflAlpha = 0.0;
     vec3 sceneRefl = vec3(0.0);
     bool possibleReflection = dot(normalize(rfragpos - start), geoNormal) > 0.0;
-    if (sampleDepth < 1.0 && possibleReflection && err * (1.0 - fresnel) < 1.0 + lViewPosRT * 0.2) {
+    // SSR hit validity (fixes the "looking down shows an upside-down shore" artifact): seen
+    // from above, the reflected ray leaves the screen or lands on underwater/shore pixels whose
+    // depth still passes the relative-err test, painting unrelated terrain as a reflection.
+    // A water-plane mirror can only bounce off geometry ABOVE the water surface within a sane
+    // distance - anything else falls back to the GetSky reflection below.
+    bool hitAboveWater = rfragpos.y > vWorldPos.y + 0.1;
+    bool hitInRange = lViewPosRT - lViewPos < 256.0;
+    // View steepness vs. the water plane: 0 = glancing (keep full SSR), 1 = straight down.
+    // The pack lets GetSky dominate at steep angles (skyFadeM in the cloud/water reflection
+    // code), so the SSR weight smoothly drops to 0 as the view becomes perpendicular.
+    float steepness = clamp(-VdotN, 0.0, 1.0);
+    if (sampleDepth < 1.0 && possibleReflection && hitAboveWater && hitInRange
+        && err * (1.0 - fresnel) < 1.0 + lViewPosRT * 0.2) {
       vec2 absPos = abs(refPos.xy - 0.5);
       vec2 cdist = absPos / rEdge;
       reflAlpha = clamp(1.0 - pow(max(cdist.x, cdist.y), 50.0), 0.0, 1.0);
@@ -461,6 +489,12 @@ void main() {
         reflAlpha *= pow(edgeFactor.x * edgeFactor.y, 2.0 + 3.0 * lum);
       }
       reflAlpha *= clamp(lViewPosRT - lViewPos + 3.0, 0.0, 1.0);
+      // Grazing-angle gate: at steep view angles the screen-space weight fades to 0 so the
+      // sky reflection dominates; shoreline (glancing) reflections are unchanged.
+      // GLSL leaves smoothstep(edge0, edge1) undefined when edge0 >= edge1; the old
+      // smoothstep(1.0, 0.6, x) was reversed, which flickered between drivers / frames
+      // (the "looking straight down flashes" report).
+      reflAlpha *= 1.0 - smoothstep(0.55, 0.95, steepness);
     } else if (uDebug == 16) {
       fragColor = vec4(0.0, err, sampleDepth, 1.0);
       return;

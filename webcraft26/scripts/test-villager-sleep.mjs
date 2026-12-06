@@ -40,6 +40,18 @@ try {
 
   const stage = await prepareStage(page, { radius: 16, floor: 'stone', time: 6000 });
   const { x: bx, z: bz, floorY } = stage;
+  // The pixel-diff checks assume a deterministic background: vegetation sway (default on
+  // since the Reimagined batch) and drifting volumetric clouds would inflate the changed
+  // bbox with background motion. Freeze both for the duration of the probe.
+  await ev(() => {
+    const m = window.__mc;
+    m.renderer.swayEnabled = false;
+    m.renderer.post.cloudsEnabled = false;
+    // Cloud shadows ride the drifting noise field even when the cloud pass is off.
+    m.renderer.cloudShadowsEnabled = false;
+    // Deterministic frames: TAA history keeps re-blending after the entity swap.
+    m.renderer.post.taaOff = true;
+  });
 
   // -------------------------------------------------------------------------
   // 1. Reference: an awake villager renders upright (taller than wide). The
@@ -57,6 +69,11 @@ try {
   await frameCamera(page, { x: refPos.x + 8, y: floorY, z: refPos.z, yaw: 270, pitch: 0, fov: 60 });
   await waitTicks(page, 2);
   await settleFrame();
+  // Warm-up frame: the first capture after a camera move still carries a transient
+  // (verified by probe-frozen-stage: the pair after it diffs to exactly zero).
+  await capture(page, stage.clip);
+  await waitTicks(page, 2);
+  await settleFrame();
   const standA = await capture(page, stage.clip);
   savePng(standA, 'shots/diag/villager-sleep-awake.png');
   await ev(() => {
@@ -68,6 +85,7 @@ try {
   await waitTicks(page, 2);
   await settleFrame();
   const standB = await capture(page, stage.clip);
+  savePng(standB, 'shots/diag/villager-sleep-awake-B.png');
   const standDiff = diffPng(standA, standB, 40);
   check('awake villager renders upright (taller than wide)',
     standDiff.changed > 400 && !!standDiff.bbox && standDiff.bbox.h > standDiff.bbox.w * 1.6,
@@ -108,6 +126,9 @@ try {
   // Lying pose: from the side the sleeping body must span the bed horizontally
   // (a standing villager at the same spot would be tall and narrow).
   await frameCamera(page, { x: bed.x + 7.5, y: floorY + 2.2, z: bed.z, yaw: 270, pitch: 20, fov: 60 });
+  await waitTicks(page, 2);
+  await settleFrame();
+  await capture(page, stage.clip); // warm-up frame (see the stand section)
   await waitTicks(page, 2);
   await settleFrame();
   const lieA = await capture(page, stage.clip);

@@ -47,6 +47,12 @@ interface DropDef {
   requiresTool: boolean;
   silkTouch: boolean;
   affectedByFortune: boolean;
+  /** `match_tool` predicate from the vanilla table: this branch drops only when the
+   *  held item matches (e.g. "minecraft:shears" for tall/short grass). */
+  tool?: string;
+  /** Vanilla `alternatives` group id: only the FIRST member whose tool/silk gates
+   *  pass actually rolls (shears → the block itself, otherwise → wheat_seeds). */
+  alt?: number;
 }
 
 interface LootEntry {
@@ -144,6 +150,8 @@ export class LootTable implements LootTableApi {
               requiresTool: !!d.requiresTool,
               silkTouch: !!d.silkTouch,
               affectedByFortune: !!d.affectedByFortune,
+              tool: d.tool ? String(d.tool) : undefined,
+              alt: typeof d.alt === 'number' ? d.alt : undefined,
             });
           }
         }
@@ -189,12 +197,22 @@ export class LootTable implements LootTableApi {
 
   private evalFast(entry: LootEntry, ctx: LootContext): ItemStack[] {
     const out: ItemStack[] = [];
+    // Vanilla `alternatives`: only the FIRST child whose conditions pass rolls. The
+    // flattener tags each group with an `alt` id, so consume groups on first pass —
+    // shears on grass drop the grass itself and must NOT also roll wheat_seeds.
+    const matchedAlt = new Set<number>();
     for (let i = 0; i < entry.drops.length; i++) {
       const d = entry.drops[i];
       // The generated drops list is an `alternatives` split by silk touch:
       // only the branch matching the tool's silk-touch state is active.
       if (d.silkTouch !== ctx.silkTouch) continue;
       if (d.requiresTool && !ctx.hasCorrectTool) continue;
+      // match_tool(shears/...) branch: drops only when the held item matches.
+      if (d.tool && short(ctx.tool) !== short(d.tool)) continue;
+      if (d.alt !== undefined) {
+        if (matchedAlt.has(d.alt)) continue;
+        matchedAlt.add(d.alt);
+      }
 
       let chance = d.chance;
       if (chance < 1 && d.affectedByFortune && ctx.fortune > 0) {

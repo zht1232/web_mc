@@ -6,6 +6,7 @@
 
 import type { MinecraftData } from '../block/state/BlockState.js';
 import { index, LevelChunk, type LevelChunkSection } from '../chunk/LevelChunk.js';
+import { chunkKey } from '../../../core/Geometry.js';
 
 const MAX_LEVEL = 15;
 
@@ -122,6 +123,7 @@ export class LightEngine {
     // old value and the increase queue re-enqueued the same cells forever.
     const section = chunk.getOrCreateSection(y >> 4);
     section.getSkyLight().set(x & 15, y & 15, z & 15, level);
+    if (this.tracking) this.touch(x, z);
   }
 
   private setBlockLight(x: number, y: number, z: number, level: number): void {
@@ -129,6 +131,44 @@ export class LightEngine {
     if (!chunk) return;
     const section = chunk.getOrCreateSection(y >> 4);
     section.getBlockLight().set(x & 15, y & 15, z & 15, level);
+    if (this.tracking) this.touch(x, z);
+  }
+
+  // ---- remesh bookkeeping --------------------------------------------------
+
+  /** True only while blockChanged() runs, so lightChunk() does not pay for tracking. */
+  private tracking = false;
+  /** chunkKey()s whose meshes read light that this blockChanged() wrote (see touch). */
+  private readonly touchedChunks = new Set<number>();
+
+  /**
+   * Records one written light cell. The mesher bakes light into section meshes and samples
+   * across the chunk border (the border faces and their AO corners read the neighbour's
+   * cells), so the cell's own chunk is affected and - one block from a border - the chunk
+   * beyond it, corners included.
+   */
+  private touch(x: number, z: number): void {
+    const cx = x >> 4, cz = z >> 4;
+    const lx = x & 15, lz = z & 15;
+    const dx = lx === 0 ? -1 : lx === 15 ? 1 : 0;
+    const dz = lz === 0 ? -1 : lz === 15 ? 1 : 0;
+    this.touchedChunks.add(chunkKey(cx, cz));
+    if (dx !== 0) this.touchedChunks.add(chunkKey(cx + dx, cz));
+    if (dz !== 0) this.touchedChunks.add(chunkKey(cx, cz + dz));
+    if (dx !== 0 && dz !== 0) this.touchedChunks.add(chunkKey(cx + dx, cz + dz));
+  }
+
+  /**
+   * Chunks whose stored light the last blockChanged() call wrote. ClientLevel.setBlockState
+   * drains it and marks them dirty. Without it only the edited block's own position decided
+   * what to remesh, so a torch 3 blocks from a chunk border updated the neighbour's light
+   * data but never its mesh: the light ended in a hard dark band at the border, and removing
+   * the torch left the stale light on the other side.
+   */
+  drainTouchedChunks(): number[] {
+    const out = [...this.touchedChunks];
+    this.touchedChunks.clear();
+    return out;
   }
 
   // ---- chunk initialisation ----------------------------------------------
@@ -230,8 +270,55 @@ export class LightEngine {
       }
     }
 
+    this.pullNeighbourBorders(chunk);
     this.processSkyIncrease();
     this.processBlockIncrease();
+  }
+
+  /**
+   * Pull stored light across the boundary from already-loaded neighbours. When this chunk
+   * was generated/loaded after the torch or sky light in a neighbour chunk, that neighbour's
+   * BFS never reached here (the propagation skips unloaded chunks, and lightChunk only seeds
+   * emissive blocks inside THIS chunk) — the result was a dead-black band up to the chunk
+   * border. Enqueueing the neighbours' border cells lets both increase passes carry light
+   * across the boundary, which is the role of vanilla's neighbour border queues on chunk load.
+   */
+  private pullNeighbourBorders(chunk: LevelChunk): void {
+    const minWx = chunk.x << 4;
+    const minWz = chunk.z << 4;
+    const yTop = chunk.minY + chunk.height - 1;
+    // West/east neighbours: their border column sits on our x=0 / x=15 edge.
+    for (let dz = 0; dz < 16; dz++) {
+      for (const wx of [minWx - 1, minWx + 16]) {
+        for (let y = chunk.minY; y <= yTop; y++) {
+          // getSkyLight falls back to MAX_LEVEL when the section has no storage — a real
+          // open-sky cell also holds 15, so probe the storage to skip no-data sections.
+          const nb = this.chunkAt(wx, minWz + dz);
+          const sec = nb?.getSection(y >> 4);
+          if (sec && sec.hasSkyLight()) {
+            const sky = sec.skyLight!.get(wx & 15, y & 15, (minWz + dz) & 15);
+            if (sky > 1) this.skyIncrease.push(wx, y, minWz + dz, sky);
+          }
+          const block = this.getBlockLight(wx, y, minWz + dz);
+          if (block > 1) this.blockIncrease.push(wx, y, minWz + dz, block);
+        }
+      }
+    }
+    // North/south neighbours.
+    for (let dx = 0; dx < 16; dx++) {
+      for (const wz of [minWz - 1, minWz + 16]) {
+        for (let y = chunk.minY; y <= yTop; y++) {
+          const nb = this.chunkAt(minWx + dx, wz);
+          const sec = nb?.getSection(y >> 4);
+          if (sec && sec.hasSkyLight()) {
+            const sky = sec.skyLight!.get((minWx + dx) & 15, y & 15, wz & 15);
+            if (sky > 1) this.skyIncrease.push(minWx + dx, y, wz, sky);
+          }
+          const block = this.getBlockLight(minWx + dx, y, wz);
+          if (block > 1) this.blockIncrease.push(minWx + dx, y, wz, block);
+        }
+      }
+    }
   }
 
   private enqueueIfSpreads(
@@ -246,31 +333,56 @@ export class LightEngine {
   /** Called after a block changes; `oldState` and `newState` drive both layers. */
   blockChanged(x: number, y: number, z: number, oldState: number, newState: number): void {
     this.cacheCx = NaN;
+    // Every light cell this update writes feeds a section mesh somewhere: remember its chunk
+    // (and the one across a border) so the caller can remesh exactly those.
+    this.tracking = true;
+    this.touchedChunks.clear();
+    try {
+      this.applyBlockChanged(x, y, z, oldState, newState);
+    } finally {
+      this.tracking = false;
+    }
+  }
+
+  private applyBlockChanged(x: number, y: number, z: number, oldState: number, newState: number): void {
     const mc = this.source.mc;
     const oldDamp = mc.dampOf(oldState);
     const newDamp = mc.dampOf(newState);
     const oldEmissive = mc.lightOf(oldState);
     const newEmissive = mc.lightOf(newState);
 
-    // ---- block light
+    // ---- block light. Order matters (vanilla drains decrease before increase): the
+    // neighbour pull must record POST-decrease levels, otherwise stale pre-clear values
+    // in the increase queue re-light the field they just cleaned.
     if (oldEmissive > 0) {
       this.setBlockLight(x, y, z, 0);
       this.blockDecrease.push(x, y, z, oldEmissive);
-      this.processBlockDecrease();
     }
+    this.processBlockDecrease();
     if (newEmissive > 0) {
       this.setBlockLight(x, y, z, newEmissive);
       this.blockIncrease.push(x, y, z, newEmissive);
       this.processBlockIncrease();
-    }
-    if (oldEmissive === 0 && newEmissive === 0 && newDamp > oldDamp) {
-      // a light source behind the new block may be cut off; let the decrease pass handle it
+    } else {
+      // Vanilla LightEngine.checkBlock re-derives the cell from its neighbours on EVERY
+      // state change: clear whatever the cell stored (its source may be gone or the block
+      // now occludes) and pull the neighbours' current levels into the increase queue.
+      // The previous code only handled the damp-INCREASE case, so digging a hole next to
+      // a torch let the cell stay black (no inflow) and extinguishing a torch could leave
+      // stale light behind — "the torch went out but the lighting did not move".
       const current = this.getBlockLight(x, y, z);
       if (current > 0) {
         this.setBlockLight(x, y, z, 0);
         this.blockDecrease.push(x, y, z, current);
         this.processBlockDecrease();
       }
+      for (const [dx, dy, dz] of DIR_OFFSETS) {
+        const nx = x + dx, ny = y + dy, nz = z + dz;
+        if (ny < this.source.minY || ny >= this.source.minY + this.source.height) continue;
+        const nl = this.getBlockLight(nx, ny, nz);
+        if (nl > 1) this.blockIncrease.push(nx, ny, nz, nl);
+      }
+      this.processBlockIncrease();
     }
 
     // ---- sky light

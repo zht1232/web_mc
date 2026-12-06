@@ -276,6 +276,12 @@ export class ClientLevel {
     chunk.setBlockState(x & 15, y, z & 15, state);
     this.light.blockChanged(x, y, z, old, state);
     this.markDirtyAround(x, y, z);
+    // The light field of this edit reaches up to 15 blocks: every chunk whose meshes read a
+    // changed cell must remesh, not only the chunks touching the edited position.
+    for (const key of this.light.drainTouchedChunks()) {
+      const lit = this.chunks.get(key);
+      if (lit) lit.dirty = true;
+    }
     // Pin the chunk: the client cannot reload a saved chunk yet (see modifiedChunks).
     this.modifiedChunks.add(key);
     return true;

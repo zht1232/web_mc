@@ -21,14 +21,22 @@ export class FoodProperties {
     return new FoodProperties(nutrition, nutrition * saturationModifier * 2, canAlwaysEat);
   }
 
+  /**
+   * 26.2 item components with can_always_eat=true (FoodProperties codec field
+   * "can_always_eat"): the two golden apples are edible at full hunger. The
+   * items.json `food` string only carries "nutrition:saturation", so the set is
+   * listed here against the vanilla component data.
+   */
+  static readonly CAN_ALWAYS_EAT: ReadonlySet<string> = new Set(['golden_apple', 'enchanted_golden_apple']);
+
   /** Parse the items.json `food` field ("4:2.4"). */
-  static parse(raw: string): FoodProperties | null {
+  static parse(raw: string, name = ''): FoodProperties | null {
     if (!raw) return null;
     const i = raw.indexOf(':');
     if (i < 0) return new FoodProperties(Number(raw) || 0, 0);
     const nutrition = Number(raw.slice(0, i)) || 0;
     const saturation = Number(raw.slice(i + 1)) || 0;
-    return new FoodProperties(nutrition, saturation);
+    return new FoodProperties(nutrition, saturation, FoodProperties.CAN_ALWAYS_EAT.has(name));
   }
 }
 

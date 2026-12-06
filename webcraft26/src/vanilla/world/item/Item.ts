@@ -48,7 +48,7 @@ export class Item {
     this.maxDamage = meta.maxDamage ?? 0;
     this.rarity = (meta.rarity as Rarity) ?? 'COMMON';
     this.block = meta.block ?? '';
-    this.food = FoodProperties.parse(meta.food ?? '');
+    this.food = FoodProperties.parse(meta.food ?? '', meta.name);
     this.foodItem = this.food ? new FoodItem(this.food) : null;
     this.tool = createMiningTool(meta.tool, tags);
     this.equip = meta.equip ?? '';

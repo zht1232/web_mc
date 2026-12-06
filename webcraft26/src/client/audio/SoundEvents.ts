@@ -73,6 +73,10 @@ export const SOUND_ALIASES: Readonly<Record<string, string>> = {
   'weather.rain': SoundEvents.BLOCK_WATER_AMBIENT,
   'weather.rain.above': SoundEvents.BLOCK_WATER_AMBIENT,
   'ui.toast.challenge_complete': SoundEvents.UI_BUTTON_CLICK,
+  // Consumable eating (26.2 has no ogg for either event): the bite uses the soft
+  // wool step, the burp the closest low rumble in the pack.
+  'entity.generic.eat': SoundEvents.BLOCK_WOOL_STEP,
+  'entity.player.burp': SoundEvents.AMBIENT_UNDERWATER_ENTER,
 };
 
 /**

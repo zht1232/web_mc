@@ -97,7 +97,7 @@ import { CloudRenderer } from './renderer/environment/CloudRenderer.js';
 import { WeatherRenderer } from './renderer/environment/WeatherRenderer.js';
 import type { LevelLike } from './renderer/environment/EnvCommon.js';
 import {
-  ParticleEngine, spawnBlockBreakParticles, spawnCriticalHit, spawnExplosion, spawnHearts,
+  ParticleEngine, spawnBlockBreakParticles, spawnCriticalHit, spawnEatParticles, spawnExplosion, spawnHearts,
   spawnPortal, spawnPotionCloudParticles, spawnSweepAttack,
   spawnSnowballShatter, spawnPotionBreak,
 } from './particle/ParticleEngine.js';
@@ -455,6 +455,10 @@ export class Game {
   private useCooldown = 0;
   private bowCharging = false;
   private bowCharge = 0;
+  /** Consumable eating: remaining ticks of holding the food (32 = 1.6 s), 0 = not eating. */
+  private eatingRemaining = 0;
+  /** The item name the eating run started with; swapping the stack cancels it. */
+  private eatingItemName = '';
   /** Right mouse held: Player.isUsingItem / shield raise state. */
   private rightMouseDown = false;
   private shieldBlocking = false;
@@ -5057,11 +5061,10 @@ export class Game {
     }
     const food = held.item?.food;
     if (food && (this.survival.hunger < 20 || food.canAlwaysEat)) {
-      this.survival.food.eatProperties(food.nutrition, food.saturation);
-      if (held.item) this.advancements.trigger('consume_item', { item: held.item.name });
-      if (this.options.gamemode !== 'creative') this.survival.inventory.removeFromSelected(false);
-      this.player.swingHand();
-      this.useCooldown = 32;
+      // Consumable.startConsuming (Consumable.java#L62-75): consume_seconds defaults to
+      // 1.6 s = 32 ticks of holding before the food is applied (useItem -> startUsingItem).
+      this.eatingRemaining = 32;
+      this.eatingItemName = held.item?.name ?? '';
       return;
     }
     this.useCooldown = 4;
@@ -6074,6 +6077,47 @@ export class Game {
     return true;
   }
 
+  /**
+   * LivingEntity.updateUsingItem + the data-driven consumable (Consumable.java#L104-124,
+   * ItemStack.java#L1086-1098, FoodProperties.java#L39-49): holding the food for 32 ticks
+   * applies it; releasing early (releaseUsingItem) cancels without consuming. Every 4th
+   * remaining tick after the first 7 (shouldEmitParticlesAndSounds) emits the bite sound +
+   * 5 item particles; completion emits 16 particles + the consume sound (volume 1,
+   * pitch triangle(1, 0.4)), applies FoodData.eat, and burps (0.5, 0.9..1.0).
+   */
+  private updateEating(): void {
+    if (this.eatingRemaining <= 0) return;
+    const held = this.survival.getSelectedStack();
+    const cancelled = !this.rightMouseDown || this.screens.current !== null || !this.mouseLocked
+      || !held.item || held.item.name !== this.eatingItemName;
+    if (cancelled) {
+      this.eatingRemaining = 0;
+      return;
+    }
+    const eye = this.cameraEye();
+    const consumedTicks = 32 - this.eatingRemaining;
+    if (this.eatingRemaining % 4 === 0 && consumedTicks > 7) {
+      this.sounds.play('entity.generic.eat', eye.x, eye.y, eye.z,
+        Math.random() < 0.5 ? 0.5 : 1.0, 1.0 + (Math.random() - Math.random()) * 0.2);
+      spawnEatParticles(eye.x, eye.y - 0.3, eye.z, 5);
+    }
+    this.eatingRemaining--;
+    if (this.eatingRemaining === 0) {
+      const food = held.item?.food;
+      spawnEatParticles(eye.x, eye.y - 0.3, eye.z, 16);
+      this.sounds.play('entity.generic.eat', eye.x, eye.y, eye.z, 1.0,
+        1.0 + (Math.random() - Math.random()) * 0.4);
+      if (food && held.item) {
+        this.survival.food.eatProperties(food.nutrition, food.saturation);
+        this.advancements.trigger('consume_item', { item: held.item.name });
+      }
+      if (this.options.gamemode !== 'creative') this.survival.inventory.removeFromSelected(false);
+      this.sounds.play('entity.player.burp', eye.x, eye.y, eye.z, 0.5, 0.9 + Math.random() * 0.1);
+      this.player.swingHand();
+      this.useCooldown = 8;
+    }
+  }
+
   /** `minecraft:zombie_spawn_egg` -> `zombie`; null for non-spawn-egg items. */
   private spawnEggType(itemName: string): string | null {
     const suffix = '_spawn_egg';
@@ -6571,6 +6615,7 @@ export class Game {
     if (this.attackCooldown > 0) this.attackCooldown--;
     if (this.useCooldown > 0) this.useCooldown--;
     if (this.shieldDisableTicks > 0) this.shieldDisableTicks--;
+    this.updateEating();
     // Releasing the mouse, swapping the shield away or the axe cooldown ends the block pose.
     if (this.shieldBlocking
       && (!this.rightMouseDown || this.shieldDisableTicks > 0 || !this.shieldStack())) {
@@ -6615,7 +6660,7 @@ export class Game {
     // mining progress (BlockBreaking); replaces the hand-written breakProgress loop
     this.updateMining();
     // first-person animations (swing / equip / bob) advance on the same 20 Hz clock
-    this.handRenderer.tick(this.player, this.survival);
+    this.handRenderer.tick(this.player, this.survival, this.eatingRemaining);
     this.playStepSound();
 
     this.particles.tick();
@@ -7167,7 +7212,7 @@ export class Game {
         ? (this.survival.getSelectedStack().item?.name === 'shield' ? 0 : 1)
         : null;
       this.handRenderer.render(
-        partial, camera, this.player, this.level, this.survival, blockingHand,
+        partial, camera, this.player, this.level, this.survival, blockingHand, this.eatingRemaining,
       );
     }
     // The composite blends the volumetric clouds over the final colour, so they must see the

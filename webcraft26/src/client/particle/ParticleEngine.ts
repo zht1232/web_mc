@@ -434,6 +434,25 @@ export function spawnPotionBreak(x: number, y: number, z: number, count = 8): nu
   return made;
 }
 
+/** Consumable.emitParticlesAndSounds (Consumable.java#L104-117): the bite/consume
+ *  item-crack burst. Vanilla uses the ITEM particle type with the food's texture
+ *  (the ITEM type is not ported yet - ledger particle gap), so SPLASH stands in. */
+export function spawnEatParticles(x: number, y: number, z: number, count = 5): number {
+  const e = ParticleEngine.get();
+  const rng = e.random;
+  let made = 0;
+  for (let i = 0; i < count; i++) {
+    const ok = e.add({
+      type: ParticleType.SPLASH,
+      x: x + spread(rng, 0.2), y: y + spread(rng, 0.15), z: z + spread(rng, 0.2),
+      vx: spread(rng, 0.15), vy: 0.15 + spread(rng, 0.1), vz: spread(rng, 0.15),
+      lifetime: 10,
+    });
+    if (ok >= 0) made++;
+  }
+  return made;
+}
+
 /** Player.attack sweeping hit: one SweepAttackParticle in front of the attacker. */
 export function spawnSweepAttack(x: number, y: number, z: number, yawDeg: number): number {
   const e = ParticleEngine.get();

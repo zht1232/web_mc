@@ -367,7 +367,14 @@ export class SurvivalState implements FoodTickPlayer, MenuPlayer {
 
     if (this.hp > 0 && this.gamemode !== 'creative') {
       if (playerMoved.underwater) {
-        this.air--;
+        // LivingEntity.decreaseAirSupply (26.2): respiration grants the oxygen_bonus
+        // attribute = level (head slot 39, respiration.json). Air is consumed only
+        // when random.nextDouble() < 1 / (bonus + 1).
+        const helmet = this.inventory.getItem(39);
+        const bonus = helmet && !helmet.isEmpty() ? helmet.getEnchantmentLevel('respiration') : 0;
+        if (bonus <= 0 || this.random.nextDouble() < 1 / (bonus + 1)) {
+          this.air--;
+        }
         if (this.air <= -20) {
           this.air = 0;
           this.damage(2, 'drown');

@@ -5911,18 +5911,25 @@ export class Game {
     if (!held.item || held.item.name !== 'bow') return;
 
     let arrowSlot = -1;
+    let arrowIsPlain = false;
     let arrowPotion: string | null = null;
     for (let i = 0; i < 36; i++) {
       const st = this.survival.inventory.getItem(i);
       if (st.isEmpty() || !st.item) continue;
       if (st.item.name === 'arrow' || st.item.name === 'tipped_arrow') {
         arrowSlot = i;
+        arrowIsPlain = st.item.name === 'arrow';
         if (st.item.name === 'tipped_arrow') arrowPotion = st.components.potion ?? null;
         break;
       }
     }
     if (arrowSlot < 0 && this.options.gamemode !== 'creative') return;
-    if (arrowSlot >= 0 && this.options.gamemode !== 'creative') this.survival.inventory.removeItem(arrowSlot, 1);
+    // Enchantment effect ammo_use set 0 (26.2 infinity.json): exempts the plain
+    // arrow item only - tipped arrows are still consumed.
+    const hasInfinity = held.getEnchantmentLevel('infinity') > 0;
+    if (arrowSlot >= 0 && this.options.gamemode !== 'creative' && !(hasInfinity && arrowIsPlain)) {
+      this.survival.inventory.removeItem(arrowSlot, 1);
+    }
 
     const eye = this.cameraEye();
     const dir = this.lookVector();
@@ -6503,7 +6510,18 @@ export class Game {
         this.player.yaw = boat.yaw + delta;
       }
     }
-    if (!this.ridingMinecart && !this.ridingBoat) this.player.tick(this.level, input);
+    if (!this.ridingMinecart && !this.ridingBoat) {
+      // Enchantment attribute inputs for Player.tick (vanilla applies these via
+      // equipment attribute modifiers): depth_strider/soul_speed on feet (36),
+      // swift_sneak on legs (37).
+      const inv = this.survival.inventory;
+      const boots = inv.getItem(36);
+      const legs = inv.getItem(37);
+      this.player.depthStrider = boots && !boots.isEmpty() ? boots.getEnchantmentLevel('depth_strider') : 0;
+      this.player.soulSpeedLevel = boots && !boots.isEmpty() ? boots.getEnchantmentLevel('soul_speed') : 0;
+      this.player.swiftSneak = legs && !legs.isEmpty() ? legs.getEnchantmentLevel('swift_sneak') : 0;
+      this.player.tick(this.level, input);
+    }
     this.hSpeedTrace[this.hSpeedIndex % this.hSpeedTrace.length] =
       Math.hypot(this.player.vel.x, this.player.vel.z);
     this.hSpeedIndex++;

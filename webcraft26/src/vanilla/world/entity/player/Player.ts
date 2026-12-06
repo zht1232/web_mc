@@ -60,6 +60,14 @@ export class Player {
   jumpMultiplier = 1;
   /** MobEffects.SLOW_FALLING: clamp descent and ignore fall distance. */
   slowFalling = false;
+  /** Depth Strider boots: water_movement_efficiency = 0.33333334 * level (26.2 depth_strider.json). */
+  depthStrider = 0;
+  /** Swift Sneak legs: sneaking_speed attribute bonus = 0.15 * level (26.2 swift_sneak.json). */
+  swiftSneak = 0;
+  /** Soul Speed boots level (26.2 soul_speed.json); set by Game each tick. */
+  soulSpeedLevel = 0;
+  /** Soul Speed boost active: standing on soul sand, persists while airborne. */
+  soulSpeedBoost = false;
   inWater = false;
   /** LivingEntity.onClimbable(): touching a ladder/vine/scaffolding block. */
   climbing = false;
@@ -141,12 +149,27 @@ export class Player {
     if (this.flying) {
       targetSpeed = this.sprinting ? SPEED.flySprint : SPEED.fly;
     } else if (this.sneaking) {
-      targetSpeed = SPEED.sneak;
+      // LocalPlayer.modifyInput: input scaled by the SNEAKING_SPEED attribute
+      // (base 0.3; swift_sneak +0.15/level; the attribute range clamps at 1).
+      targetSpeed = SPEED.walk * Math.min(1, 0.3 + 0.15 * this.swiftSneak);
     } else if (this.sprinting) {
       targetSpeed = SPEED.sprint;
     } else {
       targetSpeed = SPEED.walk;
     }
+    // Soul Speed boots (26.2 soul_speed.json location_changed): while the
+    // movement-affecting block is soul sand/soil the boots add movement_speed
+    // +0.0405 + 0.0105*(L-1) and movement_efficiency +1 (the latter cancels the
+    // 0.4 block speed factor applied after move). The boost persists while
+    // airborne and drops when landing off soul sand.
+    if (this.soulSpeedLevel > 0 && !this.flying) {
+      if (this.isOnSoulSpeedBlock(level)) this.soulSpeedBoost = true;
+      else if (this.onGround) this.soulSpeedBoost = false;
+    } else {
+      this.soulSpeedBoost = false;
+    }
+    const soulFactor = this.soulSpeedBoost ? 1 + 0.405 + 0.105 * (this.soulSpeedLevel - 1) : 1;
+    if (soulFactor !== 1) targetSpeed *= soulFactor;
     targetSpeed *= this.speedMultiplier;
 
     // desired horizontal velocity in world space
@@ -168,9 +191,23 @@ export class Player {
 
     let vx = this.vel.x;
     let vz = this.vel.z;
+    // LivingEntity.travelInWater: moveRelative(thrust) -> move -> multiply(slowDown, 0.8, slowDown).
+    let waterSlowDown = 0.8;
     if (waterTravel) {
-      vx += (inputZ * sin - inputX * cos) * 0.02;
-      vz += (inputZ * cos + inputX * sin) * 0.02;
+      let slowDown = this.sprinting ? 0.9 : 0.8; // isSprinting ? 0.9 : getWaterSlowDown()
+      let thrust = 0.02;
+      // WATER_MOVEMENT_EFFICIENCY = 0.33333334 * depth_strider level, halved off ground.
+      let waterWalker = this.depthStrider * 0.33333334;
+      if (!this.onGround) waterWalker *= 0.5;
+      if (waterWalker > 0) {
+        slowDown += (0.54600006 - slowDown) * waterWalker;
+        // getSpeed() = MOVEMENT_SPEED attribute value (0.1 walk / 0.13 sprint,
+        // including the soul_speed modifier).
+        thrust += ((this.sprinting ? 0.13 : 0.1) * soulFactor - thrust) * waterWalker;
+      }
+      waterSlowDown = slowDown;
+      vx += (inputZ * sin - inputX * cos) * thrust;
+      vz += (inputZ * cos + inputX * sin) * thrust;
     } else if (len > 1e-4) {
       const dirX = desiredX / targetSpeed;
       const dirZ = desiredZ / targetSpeed;
@@ -216,11 +253,23 @@ export class Player {
     const before = this.pos.y;
     this.move(level, this.vel.x, this.vel.y, this.vel.z);
 
+    // Entity.move tail: velocity is multiplied by the block speed factor (soul
+    // sand / honey block 0.4); LivingEntity.getBlockSpeedFactor lerps it toward 1
+    // by MOVEMENT_EFFICIENCY (soul_speed adds +1, cancelling the slowdown).
+    // Flying players are exempt (Player.getBlockSpeedFactor).
+    if (!this.flying) {
+      const rawFactor = this.blockSpeedFactor(level);
+      if (rawFactor !== 1) {
+        const factor = rawFactor + (1 - rawFactor) * (this.soulSpeedBoost ? 1 : 0);
+        this.vel.x *= factor;
+        this.vel.z *= factor;
+      }
+    }
+
     // Gravity follows movement; fluid gravity follows drag rather than preceding it.
     if (waterTravel) {
-      const drag = this.sprinting ? 0.9 : 0.8;
-      this.vel = new Vec3(this.vel.x * drag,
-        this.vel.y * 0.8 - (this.sprinting ? 0 : GRAVITY / 16), this.vel.z * drag);
+      this.vel = new Vec3(this.vel.x * waterSlowDown,
+        this.vel.y * 0.8 - (this.sprinting ? 0 : GRAVITY / 16), this.vel.z * waterSlowDown);
     } else if (!this.flying) {
       let nextY = Math.max(-TERMINAL_FALL, (this.vel.y - GRAVITY) * VERTICAL_DRAG);
       // LivingEntity.travel: slow falling multiplies downward velocity by 0.01.
@@ -249,6 +298,29 @@ export class Player {
       this.swing = Math.max(0, this.swing - 1);
       this.swingProgress = 1 - this.swing / 6;
     }
+  }
+
+  /** Entity.getBlockPosBelowThatAffectsMyMovement + soul_speed "movement_affected_by". */
+  private isOnSoulSpeedBlock(level: ClientLevel): boolean {
+    const state = level.getBlockState(Math.floor(this.pos.x), Math.floor(this.pos.y - 0.5000001), Math.floor(this.pos.z));
+    if (!state) return false;
+    const name = level.mc.blockOf(state).name;
+    return name === 'soul_sand' || name === 'soul_soil';
+  }
+
+  /** Entity.getBlockSpeedFactor: the feet block's factor, else the block below (water feet return 1). */
+  private blockSpeedFactor(level: ClientLevel): number {
+    const x = Math.floor(this.pos.x);
+    const z = Math.floor(this.pos.z);
+    const factorOf = (name: string): number => (name === 'soul_sand' || name === 'honey_block' ? 0.4 : 1);
+    const feet = level.getBlockState(x, Math.floor(this.pos.y), z);
+    if (feet) {
+      const name = level.mc.blockOf(feet).name;
+      const here = factorOf(name);
+      if (here !== 1 || name === 'water' || name === 'bubble_column') return here;
+    }
+    const below = level.getBlockState(x, Math.floor(this.pos.y - 0.5), z);
+    return below ? factorOf(level.mc.blockOf(below).name) : 1;
   }
 
   /** LivingEntity.onClimbable(): any climbable block inside the player's lower body/eye. */

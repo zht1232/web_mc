@@ -1,21 +1,23 @@
 // Source: net.minecraft.client.renderer.blockentity.ChestRenderer +
 //         net.minecraft.client.model.object.chest.ChestModel (26.2)
+//         (Horizon: horizon-client-render/src/block_entity_render.rs#L2907 draw_part)
 //
 // Block-entity renderer for chest / trapped_chest / ender_chest. Their block model is
 // builtin/entity (noGeometry), so SectionMesher collects chest positions into the section
 // mesh and this renderer draws the vanilla chest model through the shared entity batch:
 //
-//   world = T(blockCorner) * RotAroundBlockCentre(-facing.toYRot) * K * model
+//   world = T(blockCorner) * around(RotY(-facing.toYRot), 0.5, 0, 0.5) * model
 //
-// with K mapping the 14px-tall model into the block frame (mirrored x like every entity
-// model: wx = 1 - mx; chest top 2px below the block top: wy = 14/16 - my; wz = mz) and
-// the rotation mirroring ChestRenderer.createModelTransformation
-// (rotationAround(YP.deg(-facing.toYRot()), 0.5, 0, 0.5)).
+// The BE model renders WITHOUT the LivingEntityRenderer root flip: Horizon's draw_part
+// feeds the model vertices (/16, y=0 at the block bottom) straight through the facing
+// rotation (rotationAround(YP.deg(-facing.toYRot()), 0.5, 0, 0.5)), and the bake mirrors
+// the UV rows (ModelDef.flipV) so the textures stay upright.
 //
-// Lid opening (ChestModel.setupAnim, LidBlockEntity openness) is not tracked yet:
-// chests render closed (recorded in GAP-AUDIT).
+// Lid opening (ChestModel.setupAnim via ChestLidController): the stub carries the
+// interpolated openness (Game chestLids, +/-0.1 per tick); the model animator rotates
+// lid + lock by -(1-(1-open)^3)*PI/2 around the y=9 pivot.
 
-import { EntityRenderer, type M34, mul, rotY, scaleMat, translation } from './EntityRenderer.js';
+import { EntityRenderer, type M34, mul, rotY, translation } from './EntityRenderer.js';
 import { ChestDoubleLeftModel, ChestDoubleRightModel, ChestSingleModel } from './model/EntityModels.js';
 import type { BakedModel } from './model/ModelBox.js';
 import type { Entity } from '../../../vanilla/world/entity/Entity.js';
@@ -38,6 +40,8 @@ export interface ChestRenderStateLike {
   facing: string;
   half: ChestHalf;
   material: ChestMaterial;
+  /** ChestLidController.getOpenness(partial) 0..1 (0 = closed). */
+  open?: number;
   level: ChestLightSource;
 }
 
@@ -79,6 +83,8 @@ export function makeChestStub(s: ChestRenderStateLike): Entity {
     // Level is filled in per frame by the visible-region collection (null until then);
     // the getter keeps every reader (light sampling, icon bake) on the live value.
     get level() { return s.level; },
+    // ChestLidController.getOpenness(partial), filled per frame by Game (chestLids).
+    get chestOpen() { return s.open ?? 0; },
     getEyeY: () => cy,
     getTypeName: () => 'chest_block',
     isRemoved: () => false,
@@ -103,8 +109,9 @@ export class ChestBlockEntityRenderer extends EntityRenderer<Entity> {
 
   /**
    * ChestRenderer.createModelTransformation: rotationAround(Y.deg(-facing.toYRot),
-   * 0.5, 0, 0.5) about the block centre, applied to the block-local model mapping
-   * K = T(1, 14/16, 0) * S(-1,-1,1) (see file header).
+   * 0.5, 0, 0.5) about the block centre, applied to the block-local model. The BE
+   * model has no root flip (Horizon draw_part): the vertices are block units with
+   * y=0 at the block bottom.
    */
   protected override rootMatrix(e: Entity, _partialTick: number, out: M34, _bodyRot: number, _deathDeg: number): void {
     const s = chestOf(e);
@@ -115,16 +122,9 @@ export class ChestBlockEntityRenderer extends EntityRenderer<Entity> {
     rotY(mR, theta);
     translation(mK, -0.5, 0, -0.5);
     mul(mA, mT, mR);
-    mul(mB, mA, mK);
-    // K = T(1, 14/16, 0) * S(-1,-1,1) — block-LOCAL mapping (the world translation
-    // T(blockCorner) below must be applied exactly once; baking it into K as well
-    // doubled the position and pushed world stubs off-screen).
-    translation(mT, 1, 14 / 16, 0);
-    scaleMat(mR, -1, -1, 1);
-    mul(mA, mT, mR);
-    mul(mK, mB, mA); // mK = R * K
-    // out = T(blockCorner) * (R * K)
+    mul(mB, mA, mK); // mB = R
+    // out = T(blockCorner) * R
     translation(mT, s.x, s.y, s.z);
-    mul(out, mT, mK);
+    mul(out, mT, mB);
   }
 }

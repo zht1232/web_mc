@@ -1090,6 +1090,13 @@ export class Game {
           this.survival.closeMenu();
           this.keys.clear();
           this.sprintTap = false;
+          // ChestBlockEntity.stopOpen: closing the screen (Esc / E / Done) starts the lid
+          // animation — this callback is the only path that also covers Esc / E.
+          for (const key of this.openedChests) {
+            const [x, y, z] = key.split(',').map(Number);
+            this.setChestLid(x, y, z, false);
+          }
+          this.openedChests.clear();
           // Singleplayer pause freezes the level (vanilla MinecraftServer.isPaused); the close
           // callback is the only path that also covers Esc / E / Back to Game.
           if (this.pausedByMenu && !this.titleMode) {
@@ -2938,6 +2945,12 @@ export class Game {
   private closeScreen(): void {
     this.screens.close();
     this.survival?.closeMenu();
+    // ChestBlockEntity.stopOpen: closing the screen starts the lid animation.
+    for (const key of this.openedChests) {
+      const [x, y, z] = key.split(',').map(Number);
+      this.setChestLid(x, y, z, false);
+    }
+    this.openedChests.clear();
     this.keys.clear();
     this.autosave?.resume();
     if (!this.mouseLocked && !this.touchEnabled) void this.guiCanvas.requestPointerLock();
@@ -3953,6 +3966,30 @@ export class Game {
   private redstone!: RedstoneSystem;
   /** Client-side fire simulation (FireBlock scheduled ticks: age/rain/burnout/spread). */
   private fire!: FireSystem;
+  /**
+   * ChestLidController per lid position (Horizon block_entity_anim.rs#L48): the lid opens
+   * while anyone has the chest open, drifting 0.1/tick toward the target.
+   */
+  private readonly chestLids = new Map<string, { should: boolean; open: number; oOpen: number }>();
+  /** The chest (and double-chest partner) positions the local player has open right now. */
+  private readonly openedChests = new Set<string>();
+
+  /** ChestBlockEntity.triggerEvent(1, openCount): the lid opens while the chest is in use. */
+  private setChestLid(x: number, y: number, z: number, open: boolean): void {
+    const key = `${x},${y},${z}`;
+    let lid = this.chestLids.get(key);
+    if (!lid) { lid = { should: false, open: 0, oOpen: 0 }; this.chestLids.set(key, lid); }
+    lid.should = open;
+  }
+
+  /** ChestLid.tick (block_entity_anim.rs#L65): 0.1/tick toward the target, per game tick. */
+  private tickChestLids(): void {
+    for (const lid of this.chestLids.values()) {
+      lid.oOpen = lid.open;
+      if (!lid.should && lid.open > 0) lid.open = Math.max(0, lid.open - 0.1);
+      else if (lid.should && lid.open < 1) lid.open = Math.min(1, lid.open + 0.1);
+    }
+  }
 
   /**
    * Opens the vanilla container GUI for a right-clicked block. The menu itself comes from the
@@ -4030,6 +4067,15 @@ export class Game {
       const partner = !isFurnace ? this.chestPartner(blockName, x, y, z) : null;
       menu = isFurnace ? this.survival.openFurnace() : this.survival.openChest(partner ? 6 : 3);
       this.blockContainers.set(key, menu);
+      if (!isFurnace) {
+        // ChestBlockEntity.startOpen: both lids of a double chest open together.
+        this.openedChests.add(`${x},${y},${z}`);
+        this.setChestLid(x, y, z, true);
+        if (partner) {
+          this.openedChests.add(`${partner.x},${partner.y},${partner.z}`);
+          this.setChestLid(partner.x, partner.y, partner.z, true);
+        }
+      }
       const container = (menu as unknown as { container?: Container }).container;
       if (container) {
         if (partner) {
@@ -4045,6 +4091,11 @@ export class Game {
       }
     } else {
       this.survival.activeMenu = menu;
+      if (!isFurnace) {
+        // Re-opening a cached container triggers the lid again.
+        this.openedChests.add(`${x},${y},${z}`);
+        this.setChestLid(x, y, z, true);
+      }
     }
     // ChestScreen/ContainerScreen: a double chest is a 6-row generic_54 background, a single
     // chest 3 rows (the menu owns the row count, so pass it through instead of assuming 3).
@@ -6716,6 +6767,7 @@ export class Game {
     this.syncPotionMovement();
     this.redstone.tick();
     this.fire.tick();
+    this.tickChestLids();
     this.tickHoppers();
     this.tickStatistics(moved.jumped);
     this.tickSleep();
@@ -7210,6 +7262,14 @@ export class Game {
       // lit/fogged exactly like the terrain they stand on.
       this.entityRenderer.setEnvironment(this.textures.lightmap, skyState, this.renderer.renderDistance);
       const chestStubs = this.renderer.getVisibleChestStubs();
+      // ChestLidController.getOpenness(partial): feed the interpolated lid state to the
+      // stubs (the same per-frame pattern as the stub Level fill).
+      for (const stub of chestStubs) {
+        const state = (stub as unknown as { __chest?: { open?: number } }).__chest;
+        if (!state) continue;
+        const lid = this.chestLids.get(`${Math.floor(stub.x)},${Math.floor(stub.y)},${Math.floor(stub.z)}`);
+        state.open = lid ? lid.oOpen + (lid.open - lid.oOpen) * partial : 0;
+      }
       this.entityRenderer.render(
         this.entityManager.getEntities(),
         this.renderer.viewProjection,

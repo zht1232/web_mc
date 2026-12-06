@@ -262,6 +262,7 @@ const ANIM_CTX: AnimContext = {
   headYaw: 0, headPitch: 0, attackTime: 0,
   isAggressive: false, isHoldingBow: false, swell: 0, flapAngle: 0, isResting: false,
   rowingTimeLeft: 0, rowingTimeRight: 0, attackTicksRemaining: 0, offerFlowerTick: 0,
+  chestOpen: 0,
 };
 
 /** Vanilla hurt overlay colour: OverlayTexture row v=3 is 0xB2FF0000. */
@@ -435,6 +436,9 @@ export abstract class EntityRenderer<T extends Entity = Entity> {
     ctx.attackTicksRemaining = typeof golem.attackAnimationTick === 'number' && golem.attackAnimationTick > 0
       ? golem.attackAnimationTick - partialTick : 0;
     ctx.offerFlowerTick = typeof golem.offerFlowerTick === 'number' ? golem.offerFlowerTick : 0;
+    // Chest block-entity stubs carry the interpolated ChestLidController openness.
+    const chestStub = e as unknown as { chestOpen?: number };
+    ctx.chestOpen = typeof chestStub.chestOpen === 'number' ? chestStub.chestOpen : 0;
 
     const animator: ModelAnimator | null = model.animate;
     const poses = model.poses;

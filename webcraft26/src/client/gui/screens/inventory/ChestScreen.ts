@@ -5,6 +5,7 @@
 // ContainerScreen.java (GENERIC_54 background, imageHeight = 114 + rows*18,
 // inventoryLabelY = imageHeight - 94).
 
+import type { GuiGraphics } from '../../GuiGraphics.js';
 import { AbstractContainerScreen, type SlotDef } from './AbstractContainerScreen.js';
 import { SLOT_GRID } from '../../GuiConstants.js';
 
@@ -15,6 +16,23 @@ export class ChestScreen extends AbstractContainerScreen {
     const r = Math.max(1, Math.min(6, rows));
     super(env, 'container.chest', 176, 114 + r * 18, 'gui/container/generic_54');
     this.rows = r;
+  }
+
+  /**
+   * ContainerScreen.extractBackground (ContainerScreen.java#L21-27): the generic_54 sheet
+   * is blitted in TWO strips — the chest grid from (0,0), rows*18+17 tall, then the player
+   * inventory from (0,126), 96 tall. One whole-sheet blit overlays the inventory strip with
+   * the middle of the sheet, which shifted the slots off their frames.
+   */
+  protected override drawContainerBackground(g: GuiGraphics): void {
+    const hasTexture = !!g.textures.get(this.backgroundTexture);
+    if (!hasTexture) {
+      super.drawContainerBackground(g);
+      return;
+    }
+    this.textureBacked = true;
+    g.blit(this.backgroundTexture, 0, 0, this.imageWidth, this.rows * 18 + 17, 0, 0);
+    g.blit(this.backgroundTexture, 0, this.rows * 18 + 17, this.imageWidth, 96, 0, 126);
   }
 
   protected buildSlots(): SlotDef[] {

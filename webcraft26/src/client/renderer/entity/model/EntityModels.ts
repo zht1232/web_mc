@@ -817,28 +817,48 @@ export const ChestBoatModel: BakedModel = withAnimator(
 /**
  * Source: ChestModel.createSingleBodyLayer (64x64): bottom texOffs(0,19) box(1,0,1,14,10,14),
  * lid texOffs(0,0) box(1,0,0,14,5,14) PartPose.offset(0,9,1), lock texOffs(0,0)
- * box(7,-2,14,2,4,1) offset(0,9,1). Lid opening (setupAnim rotates lid/lock by
- * -(open*PI/2) around the y=9 pivot) is not tracked yet: chests render closed.
- * The double-half layers (createDoubleBodyRight/LeftLayer) are 15 wide with the inner
- * face culled; here every face is emitted (the inner faces are hidden by the neighbour box).
+ * box(7,-2,14,2,4,1) offset(0,9,1). flipV: block-entity models render without the
+ * LivingEntityRenderer root flip (Horizon entity-models.json semantics) so the UV rows
+ * are mirrored at bake time.
+ * ChestModel.setupAnim / ChestLidController: the lid + lock rotate around their y=9
+ * pivot by chest_lid_x_rot(openness) (block_entity_anim.rs#L103, ChestRenderer.submit's
+ * 1-(1-open)^3 easing times PI/2); the double-half layers are 15 wide with the inner
+ * face culled, every face emitted here (the inner faces hide behind the neighbour box).
  */
-export const ChestSingleModel: BakedModel = bakeModel(makeModel(64, 64, [
-  P('bottom', 0, 0, 0, [B(1, 0, 1, 14, 10, 14, 0, 19)]),
-  P('lid', 0, 9, 1, [B(1, 0, 0, 14, 5, 14, 0, 0)]),
-  P('lock', 0, 9, 1, [B(7, -2, 14, 2, 4, 1, 0, 0)]),
-]));
+function chestLidAnim(model: BakedModel, ctx: AnimContext): void {
+  // ChestRenderer.submit: open' = 1-open; open' = 1-open'^3; lid.xRot = -open'*PI/2.
+  const open = 1 - ctx.chestOpen;
+  const rx = -(1 - open * open * open) * (Math.PI / 2);
+  pose(model, 'lid').rx = rx;
+  pose(model, 'lock').rx = rx;
+}
 
-export const ChestDoubleLeftModel: BakedModel = bakeModel(makeModel(64, 64, [
-  P('bottom', 0, 0, 0, [B(0, 0, 1, 15, 10, 14, 0, 19)]),
-  P('lid', 0, 9, 1, [B(0, 0, 0, 15, 5, 14, 0, 0)]),
-  P('lock', 0, 9, 1, [B(0, -2, 14, 1, 4, 1, 0, 0)]),
-]));
+export const ChestSingleModel: BakedModel = withAnimator(bakeModel({
+  texW: 64, texH: 64, flipV: true,
+  children: [
+    P('bottom', 0, 0, 0, [B(1, 0, 1, 14, 10, 14, 0, 19)]),
+    P('lid', 0, 9, 1, [B(1, 0, 0, 14, 5, 14, 0, 0)]),
+    P('lock', 0, 9, 1, [B(7, -2, 14, 2, 4, 1, 0, 0)]),
+  ],
+}), chestLidAnim);
 
-export const ChestDoubleRightModel: BakedModel = bakeModel(makeModel(64, 64, [
-  P('bottom', 0, 0, 0, [B(1, 0, 1, 15, 10, 14, 0, 19)]),
-  P('lid', 0, 9, 1, [B(1, 0, 0, 15, 5, 14, 0, 0)]),
-  P('lock', 0, 9, 1, [B(15, -2, 14, 1, 4, 1, 0, 0)]),
-]));
+export const ChestDoubleLeftModel: BakedModel = withAnimator(bakeModel({
+  texW: 64, texH: 64, flipV: true,
+  children: [
+    P('bottom', 0, 0, 0, [B(0, 0, 1, 15, 10, 14, 0, 19)]),
+    P('lid', 0, 9, 1, [B(0, 0, 0, 15, 5, 14, 0, 0)]),
+    P('lock', 0, 9, 1, [B(0, -2, 14, 1, 4, 1, 0, 0)]),
+  ],
+}), chestLidAnim);
+
+export const ChestDoubleRightModel: BakedModel = withAnimator(bakeModel({
+  texW: 64, texH: 64, flipV: true,
+  children: [
+    P('bottom', 0, 0, 0, [B(1, 0, 1, 15, 10, 14, 0, 19)]),
+    P('lid', 0, 9, 1, [B(1, 0, 0, 15, 5, 14, 0, 0)]),
+    P('lock', 0, 9, 1, [B(15, -2, 14, 1, 4, 1, 0, 0)]),
+  ],
+}), chestLidAnim);
 
 /**
  * Source: net.minecraft.client.model.monster.witch.WitchModel.createBodyLayer

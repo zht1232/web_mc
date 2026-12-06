@@ -56,6 +56,14 @@ export interface ModelDef {
   texH: number;
   /** root children; the root itself only carries the vanilla -1.501 root transform */
   children: PartDef[];
+  /**
+   * Block-entity model mode (Horizon entity-models.json semantics, e.g. minecraft:chest#main):
+   * the model is drawn WITHOUT the LivingEntityRenderer root flip (worldY = modelY, y=0 at the
+   * block bottom), so the Cube UV rows must be mirrored per face or every texture renders
+   * upside down. Horizon's draw_part (item_render/special.rs#L124) feeds the baked JSON
+   * vertices straight to the GPU with no flip; the conversion has the v flip baked in.
+   */
+  flipV?: boolean;
 }
 
 /** Per-part animation override; rotation radians, position in MODEL UNITS (like Java). */
@@ -92,6 +100,8 @@ export interface AnimContext {
   attackTicksRemaining: number;
   /** IronGolem.getOfferFlowerTick(): > 0 while holding a poppy out. */
   offerFlowerTick: number;
+  /** ChestLidController.getOpenness(partial) 0..1 for block-entity chest models (lid/lock rx). */
+  chestOpen: number;
 }
 
 export interface BakedPart {
@@ -173,7 +183,7 @@ function emitQuad(
 }
 
 /** Bakes one part's boxes into part-local vertices (blocks, 6 floats per vertex). */
-function bakeBoxes(boxes: BoxDef[], texW: number, texH: number): Float32Array {
+function bakeBoxes(boxes: BoxDef[], texW: number, texH: number, flipV = false): Float32Array {
   const out: number[] = [];
   for (const b of boxes) {
     const g = b.grow ?? 0;
@@ -194,13 +204,20 @@ function bakeBoxes(boxes: BoxDef[], texW: number, texH: number): Float32Array {
     const u3 = u2 + b.d, u4 = u3 + b.w;
     const v1 = v0 + b.d, v2 = v1 + b.h;
     const m = b.mirror === true;
+    // flipV mirrors every face's texture rows: block-entity models render with the
+    // model's y pointing up (no LivingEntityRenderer flip), so each face's two v
+    // endpoints swap — the row the entity pipeline put at the world bottom belongs
+    // at the top (Horizon bakes the same swap into entity-models.json).
+    const flip = (a: number, c: number): [number, number] => (flipV ? [c, a] : [a, c]);
+    const [dA, dB] = flip(v0, v1);   // DOWN / UP face v rows
+    const [sA, sB] = flip(v1, v2);   // side face v rows
 
-    emitQuad(out, [l1, l0, t0, t1], u1, v0, u2, v1, SHADE_DOWN, texW, texH, m); // DOWN
-    emitQuad(out, [t2, t3, l3, l2], u2, v1, u22, v0, SHADE_UP, texW, texH, m);  // UP
-    emitQuad(out, [t0, l0, l3, t3], u0, v1, u1, v2, SHADE_X, texW, texH, m);    // WEST
-    emitQuad(out, [t1, t0, t3, t2], u1, v1, u2, v2, SHADE_Z, texW, texH, m);    // NORTH
-    emitQuad(out, [l1, t1, t2, l2], u2, v1, u3, v2, SHADE_X, texW, texH, m);    // EAST
-    emitQuad(out, [l0, l1, l2, l3], u3, v1, u4, v2, SHADE_Z, texW, texH, m);    // SOUTH
+    emitQuad(out, [l1, l0, t0, t1], u1, dA, u2, dB, SHADE_DOWN, texW, texH, m); // DOWN
+    emitQuad(out, [t2, t3, l3, l2], u2, dB, u22, dA, SHADE_UP, texW, texH, m);  // UP
+    emitQuad(out, [t0, l0, l3, t3], u0, sA, u1, sB, SHADE_X, texW, texH, m);    // WEST
+    emitQuad(out, [t1, t0, t3, t2], u1, sA, u2, sB, SHADE_Z, texW, texH, m);    // NORTH
+    emitQuad(out, [l1, t1, t2, l2], u2, sA, u3, sB, SHADE_X, texW, texH, m);    // EAST
+    emitQuad(out, [l0, l1, l2, l3], u3, sA, u4, sB, SHADE_Z, texW, texH, m);    // SOUTH
   }
   return new Float32Array(out);
 }
@@ -222,7 +239,7 @@ function bakePart(def: PartDef, parent: number, model: ModelDef, out: BakedPart[
     rx: pose?.rx ?? 0,
     ry: pose?.ry ?? 0,
     rz: pose?.rz ?? 0,
-    verts: def.boxes && def.boxes.length > 0 ? bakeBoxes(def.boxes, model.texW, model.texH) : EMPTY_VERTS,
+    verts: def.boxes && def.boxes.length > 0 ? bakeBoxes(def.boxes, model.texW, model.texH, model.flipV === true) : EMPTY_VERTS,
     tint: def.tint,
     alpha: def.alpha,
   });

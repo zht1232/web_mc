@@ -27,6 +27,8 @@ export interface Targetable {
   getTypeName(): string;
   isAlive(): boolean;
   getWidth(): number; getHeight(): number;
+  /** LivingEntity.getEyeHeight (default dimensions.height * 0.85; the player is 1.62). */
+  getEyeHeight(): number;
   distanceToSqr(x: number, y: number, z: number): number;
   /** `projectile` marks a projectile hit (projectile_protection condition, 26.2). */
   hurt(amount: number, attacker: Targetable | null, projectile?: boolean): boolean;
@@ -186,7 +188,7 @@ export class Entity {
 
   getWidth(): number { return this.type.width * this.scale; }
   getHeight(): number { return this.type.height * this.scale; }
-  getEyeHeight(): number { return this.type.height * 0.85 * this.scale; }
+  getEyeHeight(): number { return (this.type.eyeHeightOverride ?? this.type.height * 0.85) * this.scale; }
   getEyeY(): number { return this.y + this.getEyeHeight(); }
   getDimensions() { return this.type.dimensions; }
   getType(): EntityType { return this.type; }

@@ -5,7 +5,10 @@
 //   2. the entry point opens ShaderConfigScreen;
 //   3. the screen exposes the master toggle + quality cycle, and flipping the toggle
 //      reaches the live renderer and GameOptions;
-//   4. the quality cycle reaches renderer.shaderQuality.
+//   4. the quality cycle reaches renderer.shaderQuality;
+//   5. the remaining seven rows (celestial/clouds/sim-distance cycles + cloud-shadows/
+//      volumetric/reflection/sway checkboxes) persist through the shared options object
+//      and reach the live renderer (N-audit follow-up #6).
 //
 //   node scripts/test-shader-config.mjs [--url http://127.0.0.1:5174]
 import { chromium } from 'playwright';
@@ -106,6 +109,47 @@ try {
   });
   check('the quality cycle reaches renderer.shaderQuality',
     quality.renderer === 'medium' && quality.option === 'medium', quality);
+
+  // N-audit follow-up #6: the remaining seven rows persist through the shared options
+  // object (deps.options == window.__mc.options) and reach the live renderer via the
+  // Game.onOptionChange wiring. Widget order follows addOptions(): cycles are
+  // [画质, 日月样式, 云, 模拟距离], checkboxes are [光影, 云影, 体积光, 水面反射, 植被摆动].
+  const rows = await ev(() => {
+    const m = window.__mc;
+    const s = m.screens.current;
+    const cycles = s.children.filter((c) => c.constructor?.name === 'CycleButton');
+    const boxes = s.children.filter((c) => c.constructor?.name === 'Checkbox');
+    const [, celestial, clouds, sim] = cycles;
+    const [, shadows, shafts, refl, sway] = boxes;
+    celestial?.setValue?.('procedural');
+    clouds?.setValue?.('fast');
+    sim?.setValue?.(16);
+    shadows?.setSelected(false);
+    shafts?.setSelected(false);
+    refl?.setSelected(false);
+    sway?.setSelected(false);
+    return {
+      structure: { cycles: cycles.length, boxes: boxes.length },
+      labels: { celestial: celestial?.message, clouds: clouds?.message, sim: sim?.message,
+        shadows: shadows?.message, shafts: shafts?.message, refl: refl?.message, sway: sway?.message },
+      celestial: { option: m.options.celestialStyle, renderer: m.skyRenderer?.celestialStyle },
+      clouds: { option: m.options.cloudsQuality, renderer: m.cloudRenderer?.quality },
+      simDistance: { option: m.options.simDistance, renderer: m.entityManager?.simDistance },
+      cloudShadows: { option: m.options.cloudShadows, renderer: m.renderer?.cloudShadowsEnabled },
+      volumetricLight: { option: m.options.volumetricLight, renderer: m.renderer?.post?.volumetricEnabled },
+      skyReflection: { option: m.options.skyReflection, renderer: m.renderer?.skyReflectionEffects },
+      vegetationSway: { option: m.options.vegetationSway, renderer: m.renderer?.swayEnabled },
+    };
+  });
+  check('shader config screen has the expected 4 cycles + 5 checkboxes', rows.structure.cycles === 4 && rows.structure.boxes === 5,
+    rows.structure);
+  check('celestial style persists and reaches skyRenderer', rows.celestial.option === 'procedural' && rows.celestial.renderer === 'procedural', rows.celestial);
+  check('cloud quality persists and reaches cloudRenderer', rows.clouds.option === 'fast' && rows.clouds.renderer === 'fast', rows.clouds);
+  check('sim distance persists and reaches entityManager', rows.simDistance.option === 16 && rows.simDistance.renderer === 16, rows.simDistance);
+  check('cloud shadows persists and reaches the terrain shader', rows.cloudShadows.option === false && rows.cloudShadows.renderer === false, rows.cloudShadows);
+  check('volumetric light persists and reaches the post pipeline', rows.volumetricLight.option === false && rows.volumetricLight.renderer === false, rows.volumetricLight);
+  check('sky reflection persists and reaches the water shader', rows.skyReflection.option === false && rows.skyReflection.renderer === false, rows.skyReflection);
+  check('vegetation sway persists and reaches the renderer', rows.vegetationSway.option === false && rows.vegetationSway.renderer === false, rows.vegetationSway);
 
   check('no page errors', errors.length === 0, errors.slice(0, 3));
 } catch (err) {

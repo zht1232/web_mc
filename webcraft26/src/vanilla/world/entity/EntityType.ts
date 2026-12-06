@@ -183,6 +183,8 @@ export class EntityType<T extends Entity = Entity> {
   readonly height: number;
   readonly category: MobCategory;
   readonly fireImmune: boolean;
+  /** Vanilla types with a non-default eye height (EntityDimensions.eyeHeight). */
+  eyeHeightOverride?: number;
   factory: EntityFactory<T> | null = null;
 
   constructor(
@@ -236,6 +238,9 @@ class EntityTypeRegistry {
 
 /** The 158 vanilla entity types, generated from data/entities.json. */
 export const ENTITY_TYPES = new EntityTypeRegistry(ENTITY_ROWS);
+
+/** Player dimensions: (0.6, 1.8, eye 1.62) — net.minecraft.world.entity.player.Player.P_dimensions. */
+ENTITY_TYPES.require('player').eyeHeightOverride = 1.62;
 
 /** Convenience accessor: throws on an unknown name. */
 export function entityType(name: string): EntityType { return ENTITY_TYPES.require(name); }

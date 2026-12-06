@@ -78,28 +78,48 @@ try {
   check('snowball entity is in flight', inFlight.includes('snowball'), inFlight);
 
   // ---- snowball hit: 0 damage + knockback ----------------------------------
+  // A companion cow off the throw path walks under the same conditions as the hit
+  // cow: its net displacement over the same window is the walk baseline the
+  // knockback must clearly exceed (a lone assertion can be satisfied by walking).
   await clearEntities(page);
-  const cow = await equip({ item: 'snowball', count: 16, use: false }).then(async () => {
+  const cows = await equip({ item: 'snowball', count: 16, use: false }).then(async () => {
     return ev((s) => {
       const m = window.__mc;
       const e = m.entityManager.spawn('cow', s.px, s.py, s.pz + 2);
       if (!e) throw new Error('failed to spawn cow');
-      for (let i = 0; i < e.equipment.length; i++) e.equipment[i] = null;
-      e.activeEffects.clear();
-      e.hurtTime = 0;
+      const e2 = m.entityManager.spawn('cow', s.px + 6, s.py, s.pz + 3);
+      if (!e2) throw new Error('failed to spawn companion cow');
+      for (const c of [e, e2]) {
+        for (let i = 0; i < c.equipment.length; i++) c.equipment[i] = null;
+        c.activeEffects.clear();
+        c.hurtTime = 0;
+      }
       m.useItem();
-      return { id: e.id, health: e.health, dist: Math.hypot(e.x - s.px, e.z - s.pz) };
+      return {
+        id: e.id, health: e.health, dist: Math.hypot(e.x - s.px, e.z - s.pz),
+        id2: e2.id, dist2: Math.hypot(e2.x - s.px, e2.z - s.pz),
+      };
     }, { px: S.px, py: S.py, pz: S.pz });
   });
   await waitTicks(page, 30);
-  const after = await ev((id) => {
-    const e = window.__mc.entityManager.getEntities().find((t) => t.id === id);
-    if (!e) return null;
-    const p = window.__mc.player.pos;
-    return { health: e.health, dead: e.isDead(), dx: Math.hypot(e.x - p.x, e.z - p.z) };
-  }, cow.id);
-  check('cow still alive with full health (0 damage)', after && !after.dead && after.health === cow.health, { before: cow.health, after });
-  check('cow was pushed away from the impact (knockback)', after && after.dx > cow.dist + 0.4, { distStart: cow.dist, dxEnd: after && after.dx });
+  const after = await ev((ids) => {
+    const m = window.__mc;
+    const read = (id) => {
+      const e = m.entityManager.getEntities().find((t) => t.id === id);
+      if (!e) return null;
+      const p = m.player.pos;
+      return { health: e.health, dead: e.isDead(), dx: Math.hypot(e.x - p.x, e.z - p.z) };
+    };
+    return { hit: read(ids.id), companion: read(ids.id2) };
+  }, { id: cows.id, id2: cows.id2 });
+  check('cow still alive with full health (0 damage)', after.hit && !after.hit.dead && after.hit.health === cows.health, { before: cows.health, after: after.hit });
+  // compare net radial displacement gains (walk noise cancels between the two cows)
+  const hitGain = after.hit ? after.hit.dx - cows.dist : 0;
+  const companionGain = after.companion ? after.companion.dx - cows.dist2 : 0;
+  check('knockback exceeds the companion walk baseline', after.hit && after.companion
+    && hitGain > 0.4 && hitGain - companionGain > 0.3,
+    { distStart: cows.dist, dxEnd: after.hit && after.hit.dx, hitGain,
+      companion: after.companion && after.companion.dx, companionGain });
   const ballGone = await ev(() => !window.__mc.entityManager.getEntities().some((e) => e.type.name === 'snowball'));
   check('snowball discarded after impact', ballGone === true, ballGone);
 
@@ -107,9 +127,14 @@ try {
   await clearEntities(page);
   const t3 = await equip({ item: 'experience_bottle', count: 8, pitch: 10, use: true });
   check('experience bottle consumed one in survival', t3.count === 7, t3.count);
-  await waitTicks(page, 12); // bottle still arcing or just landing; orb pre-pickup
-  const orbs = await ev(() => window.__mc.entityManager.getEntities()
-    .filter((e) => e.type.name === 'experience_orb').map((e) => e.value));
+  // Poll until the orb appears (a fixed 12-tick wait races the bottle's arc); the
+  // orb is caught within a few ticks of the break, before the pickup takes it.
+  let orbs = [];
+  for (let i = 0; i < 40 && orbs.length === 0; i++) {
+    await waitTicks(page, 3);
+    orbs = await ev(() => window.__mc.entityManager.getEntities()
+      .filter((e) => e.type.name === 'experience_orb').map((e) => e.value));
+  }
   const orbTotal = orbs.reduce((a, b) => a + b, 0);
   check('bottle break spawned an XP orb worth 3..11', orbTotal >= 3 && orbTotal <= 11, { orbs, orbTotal });
   await waitTicks(page, 150);

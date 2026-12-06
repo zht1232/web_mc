@@ -5508,7 +5508,12 @@ export class Game {
   private experienceBottleImpact(x: number, y: number, z: number, nx: number, ny: number, nz: number): void {
     spawnPotionBreak(x, y + 0.1, z);
     const value = 3 + Math.floor(Math.random() * 5) + Math.floor(Math.random() * 5);
-    const orb = new ExperienceOrb(this.level, x + nx * 0.125, y + ny * 0.125, z + nz * 0.125, value);
+    // ExperienceOrb ctor (ExperienceOrb.java#L64): the orb spawns at pos + roughly.normalize()
+    // scaled by half its bbox size (0.5 -> 0.25). Normalizing here matches the ctor semantics
+    // for the unnormalized -velocity the bottle passes on an entity hit.
+    const len = Math.hypot(nx, ny, nz) || 1e-4;
+    const ux = nx / len, uy = ny / len, uz = nz / len;
+    const orb = new ExperienceOrb(this.level, x + ux * 0.25, y + uy * 0.25, z + uz * 0.25, value);
     let mx = (Math.random() * 0.2 - 0.1) * 2;
     let my = Math.random() * 0.2 * 2;
     let mz = (Math.random() * 0.2 - 0.1) * 2;

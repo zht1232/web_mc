@@ -143,6 +143,10 @@ export const EXTRA_TEXTURE_KEYS: readonly string[] = [
   TNT_SIDE_TEXTURE,
   TNT_TOP_TEXTURE,
   TNT_BOTTOM_TEXTURE,
+  // ChestBlockEntityRenderer (block/entity/chest/*.png are baked next to the entity skins)
+  'chest/normal',
+  'chest/trapped',
+  'chest/ender',
 ];
 
 /** Second-layer model for the sheep's wool (SheepRenderer + SheepFurModel). */

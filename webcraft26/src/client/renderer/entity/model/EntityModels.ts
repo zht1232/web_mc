@@ -810,6 +810,36 @@ export const ChestBoatModel: BakedModel = withAnimator(
   bakeModel(makeModel(128, 128, boatParts(true))), animateBoat,
 );
 
+// ---------------------------------------------------------------------------
+// Chest (net.minecraft.client.model.object.chest.ChestModel)
+// ---------------------------------------------------------------------------
+
+/**
+ * Source: ChestModel.createSingleBodyLayer (64x64): bottom texOffs(0,19) box(1,0,1,14,10,14),
+ * lid texOffs(0,0) box(1,0,0,14,5,14) PartPose.offset(0,9,1), lock texOffs(0,0)
+ * box(7,-2,14,2,4,1) offset(0,9,1). Lid opening (setupAnim rotates lid/lock by
+ * -(open*PI/2) around the y=9 pivot) is not tracked yet: chests render closed.
+ * The double-half layers (createDoubleBodyRight/LeftLayer) are 15 wide with the inner
+ * face culled; here every face is emitted (the inner faces are hidden by the neighbour box).
+ */
+export const ChestSingleModel: BakedModel = bakeModel(makeModel(64, 64, [
+  P('bottom', 0, 0, 0, [B(1, 0, 1, 14, 10, 14, 0, 19)]),
+  P('lid', 0, 9, 1, [B(1, 0, 0, 14, 5, 14, 0, 0)]),
+  P('lock', 0, 9, 1, [B(7, -2, 14, 2, 4, 1, 0, 0)]),
+]));
+
+export const ChestDoubleLeftModel: BakedModel = bakeModel(makeModel(64, 64, [
+  P('bottom', 0, 0, 0, [B(0, 0, 1, 15, 10, 14, 0, 19)]),
+  P('lid', 0, 9, 1, [B(0, 0, 0, 15, 5, 14, 0, 0)]),
+  P('lock', 0, 9, 1, [B(0, -2, 14, 1, 4, 1, 0, 0)]),
+]));
+
+export const ChestDoubleRightModel: BakedModel = bakeModel(makeModel(64, 64, [
+  P('bottom', 0, 0, 0, [B(1, 0, 1, 15, 10, 14, 0, 19)]),
+  P('lid', 0, 9, 1, [B(1, 0, 0, 15, 5, 14, 0, 0)]),
+  P('lock', 0, 9, 1, [B(15, -2, 14, 1, 4, 1, 0, 0)]),
+]));
+
 /**
  * Source: net.minecraft.client.model.monster.witch.WitchModel.createBodyLayer
  * (64x128) — VillagerModel.createBodyModel geometry, a replacement head, the

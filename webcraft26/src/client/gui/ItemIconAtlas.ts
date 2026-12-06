@@ -7,8 +7,15 @@
 import type { MinecraftData } from '../../vanilla/world/level/block/state/BlockState.js';
 import type { ModelSource } from '../renderer/model/ModelSource.js';
 import type { TextureManager } from '../renderer/TextureManager.js';
+import type { Entity } from '../../vanilla/world/entity/Entity.js';
+import { makeChestStub, type ChestMaterial } from '../renderer/entity/ChestBlockEntityRenderer.js';
 import { GlProgram, mat4Mul, mat4Perspective } from '../renderer/gl/Gl.js';
 import { TERRAIN_FRAG, TERRAIN_VERT } from '../renderer/Shaders.js';
+
+/** Renders one entity stub to an offscreen canvas (EntityRenderDispatcher.renderEntityIcon). */
+export interface EntityIconRenderer {
+  renderEntityIcon(e: Entity, viewProj: Float32Array, camera: { x: number; y: number; z: number }, size: number): HTMLCanvasElement | null;
+}
 
 export interface ItemModelEntry {
   kind: 'block' | 'flat' | 'special' | 'composite' | 'none';
@@ -44,6 +51,9 @@ export class ItemIconAtlas {
   /** Physical pixels per atlas cell (16 * guiScale, clamped). */
   private cellSize = BASE_CELL;
   private atlasSize = BASE_CELL * DEFAULT_COLS;
+  /** Chest-family cells awaiting their 3D overlay (builtin/entity has no flat sprite). */
+  private readonly chestCells: { itemId: number; material: ChestMaterial }[] = [];
+  private chestIconsDone = false;
   private atlasCols = DEFAULT_COLS;
   private builtScale = 0;
   /** yaw(deg) -> iso view-projection, cached (225 generic, 135 stairs/fences/walls, 45 gates). */
@@ -106,6 +116,8 @@ export class ItemIconAtlas {
     const scale = Math.max(1, Math.min(6, Math.round(guiScale)));
     if (this.canvas && this.builtScale === scale) return scale;
     this.builtScale = scale;
+    this.chestIconsDone = false;
+    this.chestCells.length = 0;
     this.iconCache.clear();
     const gl = this.gl;
     const wantCell = Math.min(96, BASE_CELL * scale);
@@ -268,6 +280,15 @@ export class ItemIconAtlas {
         for (const part of entry.parts) this.drawModel(part.model, vao, vbo, ibo, verts, dv, indices, false, tint);
       } else if (entry.kind === 'flat' && entry.layers?.length) {
         this.drawFlat(entry, vao, vbo, ibo, verts, dv, indices);
+      } else if (entry.kind === 'special' && entry.special === 'chest') {
+        // The chest family is rendered as the 3D entity in vanilla (builtin/entity); the
+        // flat `entity/chest/normal` fallback drew nothing (that texture is not in the block
+        // array). The cell stays empty here and bakeEntityIconOverlays composites the 3D
+        // model after the atlas readback, inside a live frame.
+        this.chestCells.push({
+          itemId,
+          material: name === 'trapped_chest' ? 'trapped' : name === 'ender_chest' ? 'ender' : 'normal',
+        });
       } else if (entry.kind === 'special') {
         this.drawSpecial(entry, vao, vbo, ibo, verts, dv, indices);
       }
@@ -323,6 +344,57 @@ export class ItemIconAtlas {
     gl.deleteRenderbuffer(depth);
     gl.deleteTexture(color);
     return scale;
+  }
+
+  /** True once the 3D chest overlays are composited (nothing pending when no chest cells exist). */
+  entityIconsBaked(): boolean {
+    return this.chestIconsDone;
+  }
+
+  /**
+   * Composites the 3D chest-family icons over their atlas cells. Called from Game's world
+   * render callback with the entity environment live (the icon bake runs through the entity
+   * program); retried until the entity textures have loaded, then marks itself done.
+   */
+  bakeEntityIconOverlays(renderer: EntityIconRenderer): void {
+    if (this.chestIconsDone) return;
+    if (!this.canvas || this.chestCells.length === 0) {
+      this.chestIconsDone = true;
+      return;
+    }
+    // Same camera as the block icons: gui yaw 225, pitch 30, ortho half-width 0.8.
+    const proj = ortho(-0.8, 0.8, -0.8, 0.8, -8, 8);
+    const pitch = (30 * Math.PI) / 180;
+    const vp = mat4Mul(proj, isoView((225 * Math.PI) / 180, pitch), new Float32Array(16));
+    const size = this.cellSize;
+    const ctx = this.canvas.getContext('2d')!;
+    let all = true;
+    for (const cell of this.chestCells) {
+      const index = this.cellOf[cell.itemId];
+      if (index < 0) continue;
+      const stub = makeChestStub({
+        x: 0, y: 0, z: 0, facing: 'south', half: 'single', material: cell.material,
+        level: { getSkyLight: () => 15, getBlockLight: () => 15 },
+      });
+      const baked = renderer.renderEntityIcon(stub, vp, { x: 0.5, y: 0.5, z: 3 }, size);
+      if (!baked) {
+        all = false; // chest texture not loaded yet: retry on a later frame
+        continue;
+      }
+      const cx = (index % this.atlasCols) * size;
+      const cy = Math.floor(index / this.atlasCols) * size;
+      ctx.clearRect(cx, cy, size, size);
+      ctx.drawImage(baked, cx, cy);
+    }
+    if (!all) return;
+    // Re-snapshot the atlas into an ImageBitmap (same pattern as build()).
+    void createImageBitmap(this.canvas).then((bmp) => {
+      if (!this.canvas) { bmp.close(); return; }
+      this.bitmap?.close();
+      this.bitmap = bmp;
+    }).catch(() => undefined);
+    this.iconCache.clear();
+    this.chestIconsDone = true;
   }
 
   private drawModel(

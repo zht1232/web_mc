@@ -66,6 +66,16 @@ export enum RenderLayer {
   TRANSLUCENT = 2,
 }
 
+/** A noGeometry block the block-entity renderers must draw (chest family for now). */
+export interface BlockEntitySprite {
+  /** world-space block position (corner) */
+  x: number;
+  y: number;
+  z: number;
+  /** block state id (facing/type properties are decoded by the renderer) */
+  state: number;
+}
+
 export interface SectionMesh {
   /** one interleaved vertex buffer per layer, indices per layer */
   vertices: Uint8Array[];
@@ -76,6 +86,12 @@ export interface SectionMesh {
    * an empty/`noGeometry` model (block entity renderers: chests, signs, banners, ...).
    */
   skipped: number;
+  /**
+   * noGeometry blocks that a block-entity renderer draws on top of the static mesh.
+   * Collected during meshing so the render list stays in sync with the visible world
+   * (a placed/removed chest remeshes its section, which rebuilds this list).
+   */
+  blockEntities: BlockEntitySprite[];
 }
 
 // ---------------------------------------------------------------------------
@@ -581,6 +597,9 @@ class SectionMesher {
 
   skipped = 0;
 
+  /** chest-family positions collected during meshing (see meshBlock) */
+  blockEntities: BlockEntitySprite[] = [];
+
   // scratch --------------------------------------------------------------
   /** 4 sampled corner light coords (packed) */
   private readonly cornerLight = new Int32Array(4);
@@ -741,6 +760,7 @@ class SectionMesher {
       indices: [this.out[0].finishIndices(), this.out[1].finishIndices(), this.out[2].finishIndices()],
       quadCounts: [this.out[0].quads, this.out[1].quads, this.out[2].quads],
       skipped: this.skipped,
+      blockEntities: this.blockEntities,
     };
   }
 
@@ -752,8 +772,9 @@ class SectionMesher {
     const offset = mc.modelOffset[state];
     const count = mc.modelCount[state];
     if (count === 0) {
-      // no blockstate model at all
+      // no blockstate model at all (the chest family's builtin/entity states land here)
       this.skipped++;
+      this.collectBlockEntitySprite(state, x, y, z);
       return;
     }
 
@@ -781,7 +802,28 @@ class SectionMesher {
     // chests, signs, banners, shulker boxes, barriers, structure voids: the model has no cuboid
     // geometry at all (block entity renderers). Blocks whose faces were merely culled by their
     // neighbours are *not* counted here.
-    if (!hasGeometry) this.skipped++;
+    if (!hasGeometry) {
+      this.skipped++;
+      this.collectBlockEntitySprite(state, x, y, z);
+    }
+  }
+
+  /**
+   * Records noGeometry blocks the block-entity renderers draw on top of the static mesh.
+   * The chest family is the only one with a renderer so far; signs/banners/shulkers stay
+   * invisible (tracked in GAP-AUDIT). Runs on every noGeometry path, including the
+   * `modelCount === 0` early return.
+   */
+  private collectBlockEntitySprite(state: number, x: number, y: number, z: number): void {
+    const name = this.mc.blockOf(state).name;
+    if (name === 'chest' || name === 'trapped_chest' || name === 'ender_chest') {
+      this.blockEntities.push({
+        x: this.input.originX + x,
+        y: this.input.originY + y,
+        z: this.input.originZ + z,
+        state,
+      });
+    }
   }
 
   private modelHasGeometry(modelIndex: number): boolean {

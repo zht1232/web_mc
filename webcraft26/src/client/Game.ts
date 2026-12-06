@@ -7028,12 +7028,17 @@ export class Game {
       // (mobs package) hand the entity pass the shared lightmap + fog so mobs are
       // lit/fogged exactly like the terrain they stand on.
       this.entityRenderer.setEnvironment(this.textures.lightmap, skyState, this.renderer.renderDistance);
+      const chestStubs = this.renderer.getVisibleChestStubs();
       this.entityRenderer.render(
         this.entityManager.getEntities(),
         this.renderer.viewProjection,
         { x: camera.x, y: camera.y, z: camera.z },
         partial,
+        chestStubs.length ? chestStubs : undefined,
       );
+      // Chest-family GUI icons are baked from the 3D model inside a live frame (the entity
+      // program needs its environment first); retried until the entity textures arrive.
+      if (!this.icons.entityIconsBaked()) this.icons.bakeEntityIconOverlays(this.entityRenderer);
 
       // particles after the entities, weather over everything (vanilla order)
       this.particles.render(this.renderer.viewProjection, partial);

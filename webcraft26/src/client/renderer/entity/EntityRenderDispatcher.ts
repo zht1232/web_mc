@@ -33,6 +33,7 @@ import { ArrowRenderer } from './ArrowRenderer.js';
 import { TntRenderer } from './TntRenderer.js';
 import { FishingBobberRenderer } from './FishingBobberRenderer.js';
 import { ThrownEggRenderer } from './ThrownEggRenderer.js';
+import { ChestBlockEntityRenderer } from './ChestBlockEntityRenderer.js';
 import { ALL_TEXTURE_KEYS, WHITE_TEXTURE, ITEM_ICON_TEXTURE, MODEL_REGISTRY } from './model/ModelRegistry.js';
 import { computeFog, argbFromRgb } from '../environment/FogState.js';
 import type { SkyState } from '../../EnvironmentLighting.js';
@@ -186,6 +187,8 @@ export class EntityRenderDispatcher {
     this.renderers.set('ender_pearl', this.itemEntityRenderer);
     this.renderers.set('snowball', this.itemEntityRenderer);
     this.renderers.set('experience_bottle', this.itemEntityRenderer);
+    // Block entities drawn through the entity batch (section meshes collect their positions).
+    this.renderers.set('chest_block', new ChestBlockEntityRenderer());
 
     // kick off texture loading; render() simply skips textures not ready yet
     void this.init(base).catch(() => { /* headless / missing assets are non-fatal */ });
@@ -342,6 +345,36 @@ export class EntityRenderDispatcher {
   private readonly previewProj = new Float32Array(16);
   private readonly previewVp = new Float32Array(16);
 
+  /** (Re)creates the offscreen preview target when the requested size changed. */
+  private ensurePreviewTarget(w: number, h: number): boolean {
+    const gl = this.gl;
+    if (this.previewFbo && this.previewW === w && this.previewH === h) return true;
+    if (this.previewFbo) gl.deleteFramebuffer(this.previewFbo);
+    if (this.previewTex) gl.deleteTexture(this.previewTex);
+    if (this.previewDepth) gl.deleteRenderbuffer(this.previewDepth);
+    this.previewTex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, this.previewTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    this.previewDepth = gl.createRenderbuffer()!;
+    gl.bindRenderbuffer(gl.RENDERBUFFER, this.previewDepth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w, h);
+    this.previewFbo = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.previewFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.previewTex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.previewDepth);
+    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (status !== gl.FRAMEBUFFER_COMPLETE) {
+      console.warn('[preview] framebuffer incomplete', status);
+      return false;
+    }
+    this.previewW = w;
+    this.previewH = h;
+    return true;
+  }
+
   /**
    * Renders one entity into an offscreen target and returns it as a canvas, for the survival
    * inventory's 3D player preview (vanilla InventoryScreen.renderEntityInInventoryFollowsMouse).
@@ -366,31 +399,7 @@ export class EntityRenderDispatcher {
     const gl = this.gl;
     const w = Math.max(8, Math.floor(size));
     const h = Math.max(8, Math.floor(size * 1.35));
-    if (!this.previewFbo || this.previewW !== w || this.previewH !== h) {
-      if (this.previewFbo) gl.deleteFramebuffer(this.previewFbo);
-      if (this.previewTex) gl.deleteTexture(this.previewTex);
-      if (this.previewDepth) gl.deleteRenderbuffer(this.previewDepth);
-      this.previewTex = gl.createTexture()!;
-      gl.bindTexture(gl.TEXTURE_2D, this.previewTex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      this.previewDepth = gl.createRenderbuffer()!;
-      gl.bindRenderbuffer(gl.RENDERBUFFER, this.previewDepth);
-      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w, h);
-      this.previewFbo = gl.createFramebuffer()!;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.previewFbo);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.previewTex, 0);
-      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.previewDepth);
-      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      if (status !== gl.FRAMEBUFFER_COMPLETE) {
-        console.warn('[preview] framebuffer incomplete', status);
-        return null;
-      }
-      this.previewW = w;
-      this.previewH = h;
-    }
+    if (!this.ensurePreviewTarget(w, h)) return null;
 
     // The readPixels below is a GPU sync point. Running it every frame while an inventory is open
     // showed up as `screens` 30 ms spikes and a 35 fps dip. The preview only changes with the
@@ -475,13 +484,8 @@ export class EntityRenderDispatcher {
     return canvas;
   }
 
-  render(entities: Iterable<Entity>, viewProj: Float32Array, camera: EntityCamera, partialTick: number): void {
-    const gl = this.gl;
-    this.batch.reset();
-    this.heldCount = 0;
-    this.syncItemIconTexture();
-    const maxDist2 = this.renderDistance * this.renderDistance;
-
+  /** Shared per-entity emit (distance cull -> renderer lookup -> batch append). */
+  private emitEntities(entities: Iterable<Entity>, camera: EntityCamera, maxDist2: number, partialTick: number): void {
     for (const e of entities) {
       if (e.isRemoved()) continue;
       const dx = e.x - camera.x, dy = e.y - camera.y, dz = e.z - camera.z;
@@ -501,6 +505,57 @@ export class EntityRenderDispatcher {
         renderer.appendModel(e, layer.model, layer.tint, this.batch, layerTex, partialTick);
       }
     }
+  }
+
+  /**
+   * Renders one entity stub into an offscreen square canvas with a transparent background —
+   * used by ItemIconAtlas to bake the chest-family GUI icons (vanilla renders them as the
+   * builtin/entity 3D model; there is no flat sprite). Must run inside the world-render
+   * callback with setEnvironment() already applied this frame. Restores the caller's
+   * framebuffer binding (the world pass may target a post-processing FBO).
+   */
+  renderEntityIcon(e: Entity, viewProj: Float32Array, camera: EntityCamera, size: number): HTMLCanvasElement | null {
+    const gl = this.gl;
+    const w = Math.max(8, Math.floor(size));
+    if (!this.ensurePreviewTarget(w, w)) return null;
+
+    const pixels = new Uint8Array(w * w * 4);
+    const previousFbo = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.previewFbo);
+    gl.viewport(0, 0, w, w);
+    gl.colorMask(true, true, true, true);
+    gl.clearColor(0, 0, 0, 0);
+    gl.depthMask(true);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    try {
+      this.render([e], viewProj, camera, 0);
+      gl.readPixels(0, 0, w, w, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, previousFbo);
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = w;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const img = ctx.createImageData(w, w);
+    for (let y = 0; y < w; y++) {
+      const src = (w - 1 - y) * w * 4;
+      img.data.set(pixels.subarray(src, src + w * 4), y * w * 4);
+    }
+    ctx.putImageData(img, 0, 0);
+    return canvas;
+  }
+
+  render(entities: Iterable<Entity>, viewProj: Float32Array, camera: EntityCamera, partialTick: number, extraEntities?: Iterable<Entity>): void {
+    const gl = this.gl;
+    this.batch.reset();
+    this.heldCount = 0;
+    this.syncItemIconTexture();
+    const maxDist2 = this.renderDistance * this.renderDistance;
+    this.emitEntities(entities, camera, maxDist2, partialTick);
+    // Block entities (chest family) ride the same batch, after the live entities.
+    if (extraEntities) this.emitEntities(extraEntities, camera, maxDist2, partialTick);
 
     // total float count
     let total = 0;

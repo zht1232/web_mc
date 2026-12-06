@@ -123,6 +123,8 @@ export class EntityBatch {
 
 type M34 = Float64Array;
 
+export type { M34 };
+
 const ROOT: M34 = new Float64Array([
   -1, 0, 0, 0,     // LivingEntityRenderer: poseStack.scale(-1, -1, 1)
   0, -1, 0, 1.501, // then translate(0, -1.501, 0)
@@ -148,17 +150,17 @@ function identity(out: M34): void {
   out[8] = 0; out[9] = 0; out[10] = 1; out[11] = 0;
 }
 
-function translation(out: M34, x: number, y: number, z: number): void {
+export function translation(out: M34, x: number, y: number, z: number): void {
   identity(out);
   out[3] = x; out[7] = y; out[11] = z;
 }
 
-function scaleMat(out: M34, sx: number, sy: number, sz: number): void {
+export function scaleMat(out: M34, sx: number, sy: number, sz: number): void {
   identity(out);
   out[0] = sx; out[5] = sy; out[10] = sz;
 }
 
-function rotY(out: M34, a: number): void {
+export function rotY(out: M34, a: number): void {
   const c = Math.cos(a), s = Math.sin(a);
   identity(out);
   out[0] = c; out[2] = s; out[8] = -s; out[10] = c;
@@ -177,7 +179,7 @@ function rotX(out: M34, a: number): void {
 }
 
 /** out = A * B (out may alias A or B: each output row only reads the same row of A). */
-function mul(out: M34, A: M34, B: M34): void {
+export function mul(out: M34, A: M34, B: M34): void {
   const a0 = A[0], a1 = A[1], a2 = A[2], a3 = A[3];
   const a4 = A[4], a5 = A[5], a6 = A[6], a7 = A[7];
   const a8 = A[8], a9 = A[9], a10 = A[10], a11 = A[11];

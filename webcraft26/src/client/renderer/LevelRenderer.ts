@@ -3,12 +3,14 @@
 
 import type { MinecraftData } from '../../vanilla/world/level/block/state/BlockState.js';
 import type { ClientLevel } from '../../vanilla/world/level/ClientLevel.js';
+import type { Entity } from '../../vanilla/world/entity/Entity.js';
 import type { ModelSource } from './model/ModelSource.js';
 import {
   boxInFrustum, cameraBasis, extractFrustum, mat4Invert, mat4Mul, mat4Perspective, mat4View,
   type Frustum, GlProgram, loadImage,
 } from './gl/Gl.js';
-import { meshSection, RenderLayer, type SectionMesh, type TintSource } from './chunk/SectionMesher.js';
+import { meshSection, RenderLayer, type BlockEntitySprite, type SectionMesh, type TintSource } from './chunk/SectionMesher.js';
+import { makeChestStub, type ChestHalf, type ChestMaterial, type ChestRenderStateLike } from './entity/ChestBlockEntityRenderer.js';
 import { CELESTIAL_FRAG, CELESTIAL_VERT, LINE_FRAG, LINE_VERT, SKY_FRAG, SKY_VERT, TERRAIN_FRAG, TERRAIN_VERT } from './Shaders.js';
 import type { TextureManager } from './TextureManager.js';
 import type { BiomeColors } from './BiomeColors.js';
@@ -33,6 +35,8 @@ interface SectionGpu {
   /** CPU copy of the TRANSLUCENT mesh, same coordinate space. */
   tVerts: Uint8Array;
   tIdx: Uint32Array;
+  /** noGeometry blocks a block-entity renderer draws (chest family; see SectionMesher). */
+  blockEntities: BlockEntitySprite[];
   empty: boolean;
 }
 
@@ -68,6 +72,11 @@ interface RegionGpu {
   tScratchI: Uint32Array;
   /** squared distance to the camera, filled during culling */
   dist: number;
+  /**
+   * Chest-family render stubs of this region, rebuilt with the region mesh (a placed/removed
+   * chest remeshes its section, which refreshes this list). Level is assigned per frame.
+   */
+  chestStubs: Entity[];
 }
 
 const LAYERS = 3;
@@ -197,6 +206,14 @@ export class LevelRenderer {
   get projection(): Float32Array { return this.proj; }
   get viewMatrix(): Float32Array { return this.view; }
   private frustum: Frustum = { planes: new Float32Array(24) };
+
+  /** Chest-family stubs of the regions visible this frame (consumed by Game's entity pass). */
+  private readonly chestStubList: Entity[] = [];
+
+  /** Block-entity stubs visible this frame; valid until the next render() call. */
+  getVisibleChestStubs(): readonly Entity[] {
+    return this.chestStubList;
+  }
 
   private sunTex: WebGLTexture | null = null;
   private moonTex: WebGLTexture | null = null;
@@ -493,6 +510,24 @@ export class LevelRenderer {
     return true;
   }
 
+  /**
+   * Chest-family render stub for a noGeometry block position. Level is filled in per
+   * frame by the visible-region collection (render()).
+   */
+  private makeChestStubFromSprite(be: BlockEntitySprite): Entity {
+    const name = this.mc.blockOf(be.state).name;
+    const material: ChestMaterial = name === 'trapped_chest' ? 'trapped' : name === 'ender_chest' ? 'ender' : 'normal';
+    const typeProp = this.mc.getProp(be.state, 'type');
+    const half: ChestHalf = name !== 'ender_chest' && (typeProp === 'left' || typeProp === 'right') ? typeProp : 'single';
+    const state: ChestRenderStateLike = {
+      x: be.x, y: be.y, z: be.z,
+      facing: this.mc.getProp(be.state, 'facing') ?? 'north',
+      half, material,
+      level: null as unknown as ChestRenderStateLike['level'],
+    };
+    return makeChestStub(state);
+  }
+
   private buildSection(level: ClientLevel, chunkX: number, chunkZ: number, sy: number, tints: TintSource): void {
     const key = sectionKey(chunkX, chunkZ, sy);
     const originX = chunkX << 4;
@@ -526,10 +561,12 @@ export class LevelRenderer {
       existing = {
         cx: chunkX, cz: chunkZ, sy,
         verts: EMPTY_BYTES, idx: EMPTY_U32, tVerts: EMPTY_BYTES, tIdx: EMPTY_U32,
+        blockEntities: [],
         empty: false,
       };
       this.sections.set(key, existing);
     }
+    existing.blockEntities = mesh.blockEntities;
 
     // Solid and cutout share primitives and only differ by the alpha-test threshold, so they are
     // concatenated (opaque textures never have alpha in (0.1, 0.5)) and drawn with the cutout
@@ -565,6 +602,7 @@ export class LevelRenderer {
         dirty: true, minY: 0, maxY: 0, minSurface: Number.NaN, surfaceDirty: true, dist: 0,
         scratchV: EMPTY_BYTES, scratchI: EMPTY_U32,
         tScratchV: EMPTY_BYTES, tScratchI: EMPTY_U32,
+        chestStubs: [],
       };
       this.regions.set(key, region);
     }
@@ -588,6 +626,15 @@ export class LevelRenderer {
       parts.push(section);
     }
     parts.sort((a, b) => (a.sy - b.sy) || (a.cx - b.cx) || (a.cz - b.cz));
+
+    // Refresh the region's chest-family stubs with the mesh (noGeometry chest positions
+    // come from the section meshes; state properties -> facing/half/material).
+    region.chestStubs = [];
+    for (const part of parts) {
+      for (const be of part.blockEntities) {
+        region.chestStubs.push(this.makeChestStubFromSprite(be));
+      }
+    }
 
     const build = (
       pickVerts: (s: SectionGpu) => Uint8Array,
@@ -1096,6 +1143,7 @@ export class LevelRenderer {
     const camCX = Math.floor(camera.x) >> 4;
     const camCZ = Math.floor(camera.z) >> 4;
     const half = (REGION_CHUNKS * 16) / 2;
+    this.chestStubList.length = 0;
 
     for (const region of this.regions.values()) {
       // A dirty region with buffers keeps drawing the previous mesh until its rebuild runs;
@@ -1115,6 +1163,11 @@ export class LevelRenderer {
       region.dist = dx * dx + dy * dy + dz * dz;
       if (region.opaqueCount > 0) opaque.push(region);
       if (region.transCount > 0) translucent.push(region);
+      // Chests ride the entity batch: hand the stubs their level and collect them.
+      for (const stub of region.chestStubs) {
+        (stub as unknown as { __chest: { level: ClientLevel } }).__chest.level = level;
+        this.chestStubList.push(stub);
+      }
     }
 
     opaque.sort((a, b) => a.dist - b.dist);

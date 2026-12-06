@@ -108,9 +108,9 @@ try {
   const bites = st3.sounds.filter((n) => n === 'entity.generic.eat').length;
   check('completing eats: hunger +4 (apple), one consumed',
     st3.hunger === 19 && st3.count === 7, st3);
-  check('bite sounds: 6 bites + 1 completion + the burp last',
-    bites === 7 && st3.sounds[st3.sounds.length - 1] === 'entity.player.burp',
-    { bites, tail: st3.sounds.slice(-3) });
+  check('bite sounds: 6 bites + 2 completion sounds + the burp last',
+    bites === 8 && st3.sounds[st3.sounds.length - 1] === 'entity.player.burp',
+    { bites, tail: st3.sounds.slice(-4) });
   check('the consume_item advancement fired', st3.adv.includes('consume_item'), st3.adv);
 
   // ---- canAlwaysEat eats at full hunger; plain food refuses -------------------
@@ -123,6 +123,13 @@ try {
   const st5 = await startEat({ item: 'apple', hunger: 20, use: true });
   check('plain food at full hunger is refused',
     st5.remaining === 0 && st5.count === 8 && st5.hunger === 20, st5);
+
+  // ---- dried kelp uses its own consume_seconds (0.8 s = 16 ticks) --------------
+  const kelp = await startEat({ item: 'dried_kelp', hunger: 10, hold: true, use: true });
+  check('dried_kelp starts a 16-tick eat (Consumables.java 0.8 s)', kelp.remaining === 16, kelp);
+  await waitTicks(page, 17);
+  const kelpDone = await state();
+  check('dried_kelp completes and consumes', kelpDone.remaining === 0 && kelpDone.count === 7, kelpDone);
 
   // ---- creative mode eats without consuming -----------------------------------
   await startEat({ item: 'apple', hunger: 10, hold: true, use: true, creative: true });

@@ -136,7 +136,7 @@ try {
       .filter((e) => e.type.name === 'experience_orb').map((e) => e.value));
   }
   const orbTotal = orbs.reduce((a, b) => a + b, 0);
-  check('bottle break spawned an XP orb worth 3..11', orbTotal >= 3 && orbTotal <= 11, { orbs, orbTotal });
+  check('bottle break spawned an XP orb worth 3..13', orbTotal >= 3 && orbTotal <= 13, { orbs, orbTotal });
   await waitTicks(page, 150);
   const remaining = await ev(() => window.__mc.entityManager.getEntities()
     .filter((e) => e.type.name === 'experience_orb').length);

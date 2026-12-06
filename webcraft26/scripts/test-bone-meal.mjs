@@ -107,11 +107,13 @@ try {
   // max age is not a valid target: no growth, no consumption
   const full = await fertilize({ crop: 'wheat', age: 7, rand: 0.0 });
   check('max-age wheat refuses bone meal without consuming', !full.applied && full.finalAge === '7' && full.after === 64, full);
-  // beetroots max age 3
+  // beetroots: BeetrootBlock.getBonemealAgeIncrease = super / 3 (int division, 0 or 1)
   const beet = await fertilize({ crop: 'beetroots', age: 0, rand: 0.0 });
-  check('beetroots age 0 + roll 0.0 grows to age 2 (max 3)', beet.applied && beet.finalAge === '2', beet);
+  check('beetroots age 0 + roll 0.0: base 2 / 3 = 0, consumed but no growth',
+    beet.applied && beet.finalAge === '0' && beet.after === 63, beet);
   const beetHigh = await fertilize({ crop: 'beetroots', age: 2, rand: 0.999 });
-  check('beetroots age 2 clamps to max age 3', beetHigh.applied && beetHigh.finalAge === '3', beetHigh);
+  check('beetroots age 2 + roll 0.999: base 5 / 3 = 1, clamps to max age 3',
+    beetHigh.applied && beetHigh.finalAge === '3', beetHigh);
   // carrots
   const carrots = await fertilize({ crop: 'carrots', age: 3, rand: 0.0 });
   check('carrots age 3 + roll 0.0 grows to age 5', carrots.applied && carrots.finalAge === '5', carrots);

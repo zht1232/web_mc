@@ -187,6 +187,12 @@ export class ItemIconAtlas {
     gl.activeTexture(gl.TEXTURE8);
     gl.bindTexture(gl.TEXTURE_2D, this.whiteLightmap);
     this.program.set1i('uCloudNoise', 8);
+    // Water-caustic samplers (TERRAIN_FRAG, C4): icons never run the branch, but the samplers are
+    // active and must not default to unit 0, which holds the sampler2DArray atlas. Sharing units
+    // 7 / 8 with the other sampler2D uniforms is legal.
+    this.program.set1i('uWaterTops', 7);
+    this.program.set1i('uCausticNoise', 8);
+    this.program.set1i('uCaustics', 0);
     this.program.set1i('uSkyReflectEffects', 0);
     this.program.set1i('uWaterReflect', 0);
     this.program.set2i('uWaterLayers', -1, -1);
@@ -598,10 +604,11 @@ export class ItemIconAtlas {
     c.clearRect(0, 0, CELL, CELL);
     c.drawImage(src, cx, cy, CELL, CELL, 0, 0, CELL, CELL);
     if (glint) {
-      // GlintShader scrolls the texture UV over time; sample with horizontal wrap.
+      // GlintShader scrolls the texture UV over time; horizontal wrap is segmented,
+      // the vertical offset clamps to the last 16px window (no out-of-bounds sampling).
       const t = (performance.now() / 1000) * 8;
       const sx = Math.floor(t % glint.width);
-      const sy = Math.floor((t * 0.5) % glint.height);
+      const sy = Math.floor((t * 0.5) % (glint.height - 16));
       const w = glint.width - sx;
       c.globalCompositeOperation = 'source-atop';
       c.drawImage(glint, sx, sy, w, 16, 0, 0, (CELL * w) / glint.width, CELL);

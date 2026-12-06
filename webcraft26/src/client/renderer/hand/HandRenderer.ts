@@ -424,12 +424,14 @@ export class HandRenderer {
 
   // -------------------------------------------------------------------- tick
 
-  /** The eat animation input from Game (remaining ticks of holding the food), 0 = none. */
+  /** The eat animation input from Game (remaining/total ticks of holding the food), 0 = none. */
   private eatRemaining = 0;
+  private eatDuration = 32;
 
   /** ItemInHandRenderer.tick() + the bob values GameRenderer.bobView reads (20 Hz). */
-  tick(player: Player, survival: SurvivalState, eatingRemaining = 0): void {
+  tick(player: Player, survival: SurvivalState, eatingRemaining = 0, eatingDuration = 32): void {
     this.eatRemaining = eatingRemaining;
+    this.eatDuration = eatingDuration;
     this.oAttack = this.attack;
     this.attack = clamp(player.swingProgress, 0, 1);
 
@@ -501,6 +503,8 @@ export class HandRenderer {
     blockingHand: Hand | null = null,
     /** Remaining ticks of the consumable eating animation (0 = not eating). */
     eatingRemaining = 0,
+    /** The item's Consumable.consumeTicks (applyEatTransform's useDuration). */
+    eatingDuration = 32,
   ): void {
     if (!this.skinTex) return;
     const gl = this.gl;
@@ -557,8 +561,8 @@ export class HandRenderer {
     // Main-hand item model location (tests / diagnostics read this like the old field).
     this.currentItemLoc = mainHolding ? (this.itemModels[mainHolding]?.modelLoc ?? null) : null;
     // The eat pose applies only to the main hand (player.getUsedItemHand() == hand).
-    this.drawHand(0, mainHolding, attack, blockingHand === 0, eatingRemaining, partial);
-    this.drawHand(1, offHolding, attack, blockingHand === 1, 0, partial);
+    this.drawHand(0, mainHolding, attack, blockingHand === 0, eatingRemaining, partial, eatingDuration);
+    this.drawHand(1, offHolding, attack, blockingHand === 1, 0, partial, eatingDuration);
 
     this.drawScreenEffects(player, level);
 
@@ -634,7 +638,7 @@ export class HandRenderer {
 
   /** Draws one hand (arm or held model) exactly like ItemInHandRenderer.renderArmWithItem. */
   private drawHand(hand: Hand, holding: string, attack: number, raised: boolean,
-    eatRemaining = 0, partial = 0): void {
+    eatRemaining = 0, partial = 0, eatDuration = 32): void {
     if (!holding) {
       // ItemInHandRenderer.renderArmWithItem draws the bare arm only for the main hand;
       // an empty off hand contributes nothing.
@@ -647,7 +651,7 @@ export class HandRenderer {
       this.drawShieldRaised(item, hand);
       return;
     }
-    this.drawItem(item, attack, hand, this.itemModels[holding]?.modelLoc ?? null, eatRemaining, partial);
+    this.drawItem(item, attack, hand, this.itemModels[holding]?.modelLoc ?? null, eatRemaining, partial, eatDuration);
   }
 
   // -------------------------------------------------------------------- arm
@@ -699,7 +703,7 @@ export class HandRenderer {
   // -------------------------------------------------------------------- item
 
   private drawItem(item: GpuItem, attack: number, hand: Hand, modelLoc: string | null,
-    eatRemaining = 0, partial = 0): void {
+    eatRemaining = 0, partial = 0, eatDuration = 32): void {
     const gl = this.gl;
     const invert = hand === 0 ? 1.0 : -1.0;
     const inverseArmHeight = 1.0 - (hand === 0 ? this.mainHandHeight : this.offHandHeight);
@@ -713,7 +717,7 @@ export class HandRenderer {
     // applyItemArmTransform; the using branch replaces the swing arm animation.
     if (eatRemaining > 0) {
       const currUsageTime = eatRemaining - partial + 1.0;
-      const scaledUsageTime = currUsageTime / 32; // Consumable consume_seconds 1.6 s
+      const scaledUsageTime = currUsageTime / eatDuration; // Consumable.consumeTicks
       if (scaledUsageTime < 0.8) {
         this.stack.translate(0, Math.abs(Math.cos((currUsageTime / 4) * Math.PI) * 0.1), 0);
       }

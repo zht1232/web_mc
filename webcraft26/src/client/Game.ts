@@ -455,8 +455,10 @@ export class Game {
   private useCooldown = 0;
   private bowCharging = false;
   private bowCharge = 0;
-  /** Consumable eating: remaining ticks of holding the food (32 = 1.6 s), 0 = not eating. */
+  /** Consumable eating: remaining ticks of holding the food, 0 = not eating. */
   private eatingRemaining = 0;
+  /** The item's Consumable.consumeTicks (drives the first-person eat pose). */
+  private eatingDuration = 32;
   /** The item name the eating run started with; swapping the stack cancels it. */
   private eatingItemName = '';
   /** Right mouse held: Player.isUsingItem / shield raise state. */
@@ -5062,9 +5064,11 @@ export class Game {
     }
     const food = held.item?.food;
     if (food && (this.survival.hunger < 20 || food.canAlwaysEat)) {
-      // Consumable.startConsuming (Consumable.java#L62-75): consume_seconds defaults to
-      // 1.6 s = 32 ticks of holding before the food is applied (useItem -> startUsingItem).
-      this.eatingRemaining = 32;
+      // Consumable.startConsuming (Consumable.java#L62-75): consume_seconds (default
+      // 1.6 s = 32 ticks; dried_kelp 0.8 s, honey_bottle 2.0 s DRINK) of holding before
+      // the food is applied (useItem -> startUsingItem).
+      this.eatingRemaining = food.consumeTicks;
+      this.eatingDuration = food.consumeTicks;
       this.eatingItemName = held.item?.name ?? '';
       return;
     }
@@ -6070,7 +6074,9 @@ export class Game {
     if (maxAge < 0) return false;
     const age = Number(this.mc.getProp(state, 'age') ?? '0');
     if (age >= maxAge) return false; // isValidBonemealTarget: !isMaxAge
-    const increase = 2 + Math.floor(this.survival.random.nextDouble() * 4); // Mth.nextInt(2, 5)
+    const baseIncrease = 2 + Math.floor(this.survival.random.nextDouble() * 4); // Mth.nextInt(2, 5)
+    // BeetrootBlock.getBonemealAgeIncrease (BeetrootBlock.java#L57-59): super / 3 (int division).
+    const increase = name === 'beetroots' ? Math.floor(baseIncrease / 3) : baseIncrease;
     this.level.setBlockState(hit.x, hit.y, hit.z,
       this.mc.withProp(state, 'age', String(Math.min(maxAge, age + increase))));
     if (this.options.gamemode !== 'creative') this.survival.inventory.removeFromSelected(false);
@@ -6095,21 +6101,39 @@ export class Game {
       this.eatingRemaining = 0;
       return;
     }
+    const food = held.item?.food;
+    const duration = food?.consumeTicks ?? 32;
+    const drink = food?.drink ?? false;
     const eye = this.cameraEye();
-    const consumedTicks = 32 - this.eatingRemaining;
-    if (this.eatingRemaining % 4 === 0 && consumedTicks > 7) {
-      this.sounds.play('entity.generic.eat', eye.x, eye.y, eye.z,
-        Math.random() < 0.5 ? 0.5 : 1.0, 1.0 + (Math.random() - Math.random()) * 0.2);
-      spawnEatParticles(eye.x, eye.y - 0.3, eye.z, 5);
+    const consumedTicks = duration - this.eatingRemaining;
+    // Consumable.shouldEmitParticlesAndSounds (Consumable.java#L119-124): past the first
+    // 21.875% of the duration, every 4th remaining tick. EAT emits item-crack particles
+    // + the bite sound (volume 0.5/1.0 random, pitch triangle(1, 0.2)); DRINK only the
+    // drink sound (volume 0.5, pitch Mth.randomBetween(0.9, 1.0)).
+    if (this.eatingRemaining % 4 === 0 && consumedTicks > duration * 0.21875) {
+      if (drink) {
+        this.sounds.play('entity.generic.eat', eye.x, eye.y, eye.z, 0.5, 0.9 + Math.random() * 0.1);
+      } else {
+        this.sounds.play('entity.generic.eat', eye.x, eye.y, eye.z,
+          Math.random() < 0.5 ? 0.5 : 1.0, 1.0 + (Math.random() - Math.random()) * 0.2);
+        spawnEatParticles(eye.x, eye.y - 0.3, eye.z, 5);
+      }
     }
     this.eatingRemaining--;
     if (this.eatingRemaining === 0) {
-      const food = held.item?.food;
-      spawnEatParticles(eye.x, eye.y - 0.3, eye.z, 16);
+      const foodNow = held.item?.food;
+      // Consumable.onConsume (Consumable.java#L77-92): emitParticlesAndSounds(stack, 16)
+      // + the same sound again, then FoodProperties.onConsume (FoodProperties.java#L39-49)
+      // applies FoodData.eat, plays the consume sound (volume 1, pitch triangle(1, 0.4)),
+      // and the burp (0.5, 0.9..1.0).
+      if (!drink) spawnEatParticles(eye.x, eye.y - 0.3, eye.z, 16);
+      this.sounds.play('entity.generic.eat', eye.x, eye.y, eye.z,
+        drink ? 0.5 : (Math.random() < 0.5 ? 0.5 : 1.0),
+        drink ? 0.9 + Math.random() * 0.1 : 1.0 + (Math.random() - Math.random()) * 0.2);
       this.sounds.play('entity.generic.eat', eye.x, eye.y, eye.z, 1.0,
         1.0 + (Math.random() - Math.random()) * 0.4);
-      if (food && held.item) {
-        this.survival.food.eatProperties(food.nutrition, food.saturation);
+      if (foodNow && held.item) {
+        this.survival.food.eatProperties(foodNow.nutrition, foodNow.saturation);
         this.advancements.trigger('consume_item', { item: held.item.name });
       }
       if (this.options.gamemode !== 'creative') this.survival.inventory.removeFromSelected(false);
@@ -6661,7 +6685,7 @@ export class Game {
     // mining progress (BlockBreaking); replaces the hand-written breakProgress loop
     this.updateMining();
     // first-person animations (swing / equip / bob) advance on the same 20 Hz clock
-    this.handRenderer.tick(this.player, this.survival, this.eatingRemaining);
+    this.handRenderer.tick(this.player, this.survival, this.eatingRemaining, this.eatingDuration);
     this.playStepSound();
 
     this.particles.tick();
@@ -7213,7 +7237,8 @@ export class Game {
         ? (this.survival.getSelectedStack().item?.name === 'shield' ? 0 : 1)
         : null;
       this.handRenderer.render(
-        partial, camera, this.player, this.level, this.survival, blockingHand, this.eatingRemaining,
+        partial, camera, this.player, this.level, this.survival, blockingHand,
+        this.eatingRemaining, this.eatingDuration,
       );
     }
     // The composite blends the volumetric clouds over the final colour, so they must see the

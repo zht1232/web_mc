@@ -133,7 +133,7 @@ export class MerchantScreen extends AbstractContainerScreen {
         offer.outOfStock ? 'container/villager/trade_arrow_out_of_stock' : 'container/villager/trade_arrow',
         60, y + 3, 10, 9,
       );
-      g.renderItem(offer.result.itemId, 73, y, 16);
+      g.renderItem(offer.result.itemId, 73, y, 16, offer.result.foil);
       g.renderItemDecorations(offer.result.itemId, offer.result.count, 73, y);
     }
 

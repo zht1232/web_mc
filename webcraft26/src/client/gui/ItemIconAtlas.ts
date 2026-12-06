@@ -558,6 +558,60 @@ export class ItemIconAtlas {
   hasIcon(itemId: number): boolean {
     return itemId >= 0 && itemId < this.cellOf.length && this.cellOf[itemId] >= 0;
   }
+
+  // ------------------------------------------------------------------ foil
+
+  /** Lazy-loaded glint texture (textures/misc/enchanted_glint_item.png, 128x128, blur). */
+  private glintImage: HTMLImageElement | null = null;
+  private glintLoadStarted = false;
+  private static scratch: HTMLCanvasElement | null = null;
+
+  private ensureGlint(): HTMLImageElement | null {
+    if (this.glintLoadStarted) return this.glintImage;
+    this.glintLoadStarted = true;
+    const img = new Image();
+    img.onload = () => { this.glintImage = img; };
+    img.src = '/mc/textures/misc/enchanted_glint_item.png';
+    return null;
+  }
+
+  /**
+   * Draws the enchanted foil (ItemRenderer.getFoilBuffer -> RenderType.glintDirect): the
+   * enchanted_glint_item texture scrolled over time, blended onto the icon's opaque pixels
+   * only. Canvas2D approximation of the GL glint pass: the icon is composed into a
+   * cell-size scratch with 'source-atop', then blitted (no main-canvas contamination).
+   */
+  drawFoil(ctx: CanvasRenderingContext2D, itemId: number, x: number, y: number, size: number): void {
+    const glint = this.ensureGlint();
+    const src = this.bitmap ?? this.canvas;
+    if (!src || itemId < 0 || itemId >= this.cellOf.length) return;
+    const cell = this.cellOf[itemId];
+    if (cell < 0) return;
+    const CELL = this.cellSize;
+    const columns = this.atlasCols;
+    const cx = (cell % columns) * CELL;
+    const cy = Math.floor(cell / columns) * CELL;
+    const scratch = (ItemIconAtlas.scratch ??= document.createElement('canvas'));
+    if (scratch.width !== CELL || scratch.height !== CELL) { scratch.width = CELL; scratch.height = CELL; }
+    const c = scratch.getContext('2d')!;
+    c.globalCompositeOperation = 'source-over';
+    c.clearRect(0, 0, CELL, CELL);
+    c.drawImage(src, cx, cy, CELL, CELL, 0, 0, CELL, CELL);
+    if (glint) {
+      // GlintShader scrolls the texture UV over time; sample with horizontal wrap.
+      const t = (performance.now() / 1000) * 8;
+      const sx = Math.floor(t % glint.width);
+      const sy = Math.floor((t * 0.5) % glint.height);
+      const w = glint.width - sx;
+      c.globalCompositeOperation = 'source-atop';
+      c.drawImage(glint, sx, sy, w, 16, 0, 0, (CELL * w) / glint.width, CELL);
+      if (sx > 0) {
+        c.drawImage(glint, 0, sy, sx, 16, (CELL * w) / glint.width, 0, (CELL * sx) / glint.width, CELL);
+      }
+      c.globalCompositeOperation = 'source-over';
+    }
+    ctx.drawImage(scratch, 0, 0, CELL, CELL, x, y, size, size);
+  }
 }
 
 /**

@@ -301,7 +301,7 @@ export abstract class AbstractContainerScreen extends Screen {
         if (icon && g.sprites.get(icon)) g.blitSprite(icon, s.x, s.y, 16, 16);
       }
       if (stack.itemId >= 0 && stack.count > 0) {
-        g.renderItem(stack.itemId, s.x, s.y, 16);
+        g.renderItem(stack.itemId, s.x, s.y, 16, stack.foil);
         g.renderItemDecorations(stack.itemId, stack.count, s.x, s.y);
       }
     }
@@ -341,7 +341,7 @@ export abstract class AbstractContainerScreen extends Screen {
           count -= this.quickCraftCount(index, carried) - this.safeItem(index).count;
         }
       }
-      g.renderItem(carried.itemId, mx - 8, my - 8, 16);
+      g.renderItem(carried.itemId, mx - 8, my - 8, 16, carried.foil);
       g.renderItemDecorations(carried.itemId, Math.max(0, count), mx - 8, my - 8);
     }
     // extractTooltip: item tooltip for the hovered slot.

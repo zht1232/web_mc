@@ -11,6 +11,8 @@ import type { MinecraftData } from '../level/block/state/BlockState.js';
 import { stripNamespace } from './MiningTool.js';
 
 export interface ItemComponents {
+  /** 26.2 minecraft:enchantment_glint_override (ItemStack.hasFoil). */
+  enchantmentGlintOverride?: boolean;
   damage?: number;
   customName?: string;
   /** Enchantment id (short, e.g. "silk_touch") -> level. */
@@ -143,6 +145,11 @@ export class ItemStack {
   isEnchanted(): boolean {
     const e = this.components.enchantments;
     return e !== undefined && Object.keys(e).length > 0;
+  }
+
+  /** ItemStack.hasFoil (ItemStack.java#L960-962): enchantment_glint_override ?? Item.isFoil. */
+  hasFoil(): boolean {
+    return this.components.enchantmentGlintOverride ?? this.isEnchanted();
   }
   hasCustomName(): boolean { return this.components.customName !== undefined; }
 

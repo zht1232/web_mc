@@ -260,9 +260,13 @@ export class GuiGraphics {
   }
 
   // ------------------------------------------------------------- items
-  renderItem(itemId: number, x: number, y: number, size = 16): void {
+  renderItem(itemId: number, x: number, y: number, size = 16, foil = false): void {
     const prev = this.applyAlpha();
-    this.icons.draw(this.ctx, itemId, this.tx(x), this.ty(y), size);
+    if (foil) {
+      this.icons.drawFoil(this.ctx, itemId, this.tx(x), this.ty(y), size);
+    } else {
+      this.icons.draw(this.ctx, itemId, this.tx(x), this.ty(y), size);
+    }
     this.ctx.globalAlpha = prev;
   }
 
@@ -280,8 +284,8 @@ export class GuiGraphics {
   }
 
   /** Floating item following the cursor (AbstractContainerScreen#extractCarriedItem). */
-  renderFloatingItem(itemId: number, count: number, mouseX: number, mouseY: number): void {
-    this.renderItem(itemId, mouseX - 8, mouseY - 8, 16);
+  renderFloatingItem(itemId: number, count: number, mouseX: number, mouseY: number, foil = false): void {
+    this.renderItem(itemId, mouseX - 8, mouseY - 8, 16, foil);
     this.renderItemDecorations(itemId, count, mouseX - 8, mouseY - 8);
   }
 

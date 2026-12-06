@@ -1494,8 +1494,9 @@ export class Game {
     const isCreativeSurvival = (): boolean => creativeScreen()?.getSelectedTab() === TAB_SURVIVAL;
     const isCreativeItemTab = (): boolean => isCreative() && !isCreativeSurvival();
     const menuIndex = (index: number): number => isCreativeItemTab() && index >= 45 ? index - 9 : index;
-    const plain = (stack: ItemStack): { itemId: number; count: number } =>
-      ({ itemId: stack.isEmpty() ? -1 : stack.item!.id, count: stack.getCount() });
+    const plain = (stack: ItemStack): { itemId: number; count: number; foil?: boolean } =>
+      ({ itemId: stack.isEmpty() ? -1 : stack.item!.id, count: stack.getCount(),
+        ...(stack.isEmpty() ? {} : { foil: stack.hasFoil() }) });
     return {
       getSlotCount: () => (isCreativeItemTab() ? 54 : menu().slots.length),
       getItem: (index) => {
@@ -7267,6 +7268,7 @@ export class Game {
       damage: s.getDamageValue(),
       maxDamage: s.getMaxDamage(),
       popTime: s.getPopTime(),
+      ...(s.isEmpty() ? {} : { foil: s.hasFoil() }),
     });
     const offhandStack = this.survival.inventory.getItem(SLOT_OFFHAND);
     const offhand = offhandStack.isEmpty() ? null : toSlot(offhandStack);
@@ -7328,7 +7330,7 @@ export class Game {
       || (state.hunger < 20 && state.saturation <= 0)
       || state.air < state.airMax || state.absorption > 0;
     const slotSig = (s: HudItemSlot | null): string => (s
-      ? `${s.item},${s.count},${s.damage},${s.maxDamage},${s.popTime}`
+      ? `${s.item},${s.count},${s.damage},${s.maxDamage},${s.popTime},${s.foil ? 1 : 0}`
       : '-');
     const sig = `${this.guiCanvas.width}x${this.guiCanvas.height}@${scale}`
       + `|${state.hearts},${state.maxHearts},${state.absorption},${state.heartKind},${state.hardcore}`
@@ -7358,8 +7360,12 @@ export class Game {
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
 
     const hudStart = performance.now();
-    this.hud.render(ctx, state, w, h, (c, item, x, y, size) => {
-      this.icons.draw(c, item, x, y, size);
+    this.hud.render(ctx, state, w, h, (c, item, x, y, size, foil) => {
+      if (foil) {
+        this.icons.drawFoil(c, item, x, y, size);
+      } else {
+        this.icons.draw(c, item, x, y, size);
+      }
     });
     this.hudMs = performance.now() - hudStart;
     const chatStart = performance.now();

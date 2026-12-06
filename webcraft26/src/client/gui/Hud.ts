@@ -45,6 +45,8 @@ export interface HudItemSlot {
   maxDamage: number;
   /** ItemStack.getPopTime(); > 0 squeezes the icon (Hud.extractSlot 1144) */
   popTime: number;
+  /** ItemStack.hasFoil(): the enchanted glint overlay is drawn over the icon. */
+  foil?: boolean;
 }
 
 /** One status effect shown in the top-right HUD column (Hud.extractEffects). */
@@ -402,7 +404,7 @@ export class Hud {
     state: HudState,
     w: number,
     h: number,
-    drawItem: (ctx: CanvasRenderingContext2D, item: number, x: number, y: number, size: number) => void,
+    drawItem: (ctx: CanvasRenderingContext2D, item: number, x: number, y: number, size: number, foil?: boolean) => void,
   ): void {
     const W = Math.ceil(w);
     const H = Math.ceil(h);
@@ -493,7 +495,7 @@ export class Hud {
     state: HudState,
     W: number,
     H: number,
-    drawItem: (ctx: CanvasRenderingContext2D, item: number, x: number, y: number, size: number) => void,
+    drawItem: (ctx: CanvasRenderingContext2D, item: number, x: number, y: number, size: number, foil?: boolean) => void,
   ): void {
     const center = Math.floor(W / 2);
     const left = center - 91;
@@ -526,7 +528,7 @@ export class Hud {
     slot: HudItemSlot,
     x: number,
     y: number,
-    drawItem: (ctx: CanvasRenderingContext2D, item: number, x: number, y: number, size: number) => void,
+    drawItem: (ctx: CanvasRenderingContext2D, item: number, x: number, y: number, size: number, foil?: boolean) => void,
   ): void {
     if (slot.item < 0 || slot.count <= 0) return;
 
@@ -539,7 +541,7 @@ export class Hud {
       ctx.scale(1 / f, (f + 1) / 2);
       ctx.translate(-(x + 8), -(y + 12));
     }
-    drawItem(ctx, slot.item, x, y, 16);
+    drawItem(ctx, slot.item, x, y, 16, slot.foil);
     if (pop > 0) ctx.restore();
 
     this.drawItemBar(ctx, slot, x, y);

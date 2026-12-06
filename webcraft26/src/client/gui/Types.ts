@@ -93,6 +93,8 @@ export interface ScreenCallbacks {
 export interface ItemStack {
   itemId: number; // -1 = empty
   count: number;
+  /** ItemStack.hasFoil(): the enchanted glint overlay is drawn over the icon. */
+  foil?: boolean;
 }
 
 /** One villager offer as the merchant screen renders it. */

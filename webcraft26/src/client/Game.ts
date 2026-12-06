@@ -45,6 +45,7 @@ import { ThrownExperienceBottle } from '../vanilla/world/entity/projectile/Throw
 import { DEG_TO_RAD } from '../vanilla/core/Mth.js';
 import { AreaEffectCloud } from '../vanilla/world/entity/AreaEffectCloud.js';
 import { RedstoneSystem } from '../vanilla/world/redstone/RedstoneSystem.js';
+import { FireSystem } from '../vanilla/world/fire/FireSystem.js';
 import type { Entity, Targetable } from '../vanilla/world/entity/Entity.js';
 import { LivingEntity } from '../vanilla/world/entity/LivingEntity.js';
 import { Mob } from '../vanilla/world/entity/Mob.js';
@@ -866,6 +867,34 @@ export class Game {
         if (this.mc.getProp(state, 'has_record') !== 'true') return 0;
         const song = this.jukeboxSongs.get(`${x},${y},${z}`);
         return song ? (this.jukeboxSongData.songs[song]?.comparatorOutput ?? 0) : 0;
+      },
+    });
+    // FireBlock scheduled ticks (age growth, rain extinguish, burnout, 3x6x3 spread);
+    // setBlock routes back through updateNeighbors so edits ripple like vanilla flag 3.
+    this.fire = new FireSystem(this.level, this.mc, {
+      setBlock: (x, y, z, state) => {
+        this.level.setBlockState(x, y, z, state);
+        this.updateNeighbors(x, y, z);
+      },
+      primeTnt: (x, y, z) => {
+        this.level.setBlockState(x, y, z, 0);
+        this.primeTnt(x + 0.5, y, z + 0.5, 80);
+      },
+      isRainingAt: (x, y, z) => this.level.isRaining() && this.level.canSeeSky(x, y, z),
+      canSpreadFireAround: () => true,
+      difficultyId: () => {
+        const d = this.survival.difficulty;
+        return d === 'PEACEFUL' ? 0 : d === 'EASY' ? 1 : d === 'HARD' ? 3 : 2;
+      },
+      isInfiniburn: (state) => {
+        const name = this.mc.blockOf(state).name;
+        // #minecraft:infiniburn_overworld (tags/block/infiniburn_overworld.json);
+        // #minecraft:infiniburn_nether only adds #infiniburn_overworld.
+        return name === 'netherrack' || name === 'magma_block';
+      },
+      random: {
+        nextInt: (n) => Math.floor(Math.random() * n),
+        nextFloat: () => Math.random(),
       },
     });
     // Detector rails are powered by a minecart standing on them (Minecart.tickDetectorRail).
@@ -1833,6 +1862,7 @@ export class Game {
     // Chunk keys are per-dimension coordinates; the previous level's exemptions do not apply.
     this.sessionEntityChunks.clear();
     this.redstone.setLevel(this.level);
+    this.fire.setLevel(this.level);
     this.saveManager?.setDimension(rt.id, rt.level.minY, rt.level.height);
     this.renderer.clearAll();
     // clearAll() dropped every mesh, including chunks that were already meshed before this
@@ -3921,6 +3951,8 @@ export class Game {
   private pendingJukeboxResume = false;
   /** Client-side redstone simulation (wire power, diodes, buttons, plates, mechanisms). */
   private redstone!: RedstoneSystem;
+  /** Client-side fire simulation (FireBlock scheduled ticks: age/rain/burnout/spread). */
+  private fire!: FireSystem;
 
   /**
    * Opens the vanilla container GUI for a right-clicked block. The menu itself comes from the
@@ -6024,8 +6056,9 @@ export class Game {
   }
 
   /**
-   * FlintAndSteel useOn: TntBlock.useItemOn primes TNT directly; otherwise ignite
-   * the adjacent air block (fire spread is not simulated yet).
+   * FlintAndSteel useOn: TntBlock.useItemOn primes TNT directly; otherwise ignite the
+   * adjacent air block with BaseFireBlock.getState and hand it to the FireSystem
+   * (FireBlock scheduled ticks drive age/rain/burnout/spread from there).
    */
   private igniteBlock(hit: { x: number; y: number; z: number; face: number }): void {
     const clicked = this.level.getBlockState(hit.x, hit.y, hit.z);
@@ -6039,17 +6072,24 @@ export class Game {
     }
     const t = this.adjacentBlock(hit);
     if (this.level.getBlockState(t.x, t.y, t.z) !== 0) return;
-    const fire = this.mc.stateOf('fire');
-    if (!fire) return;
-    this.level.setBlockState(t.x, t.y, t.z, fire);
-    this.updateNeighbors(t.x, t.y, t.z);
-    // BaseFireBlock.onPlace: a fire lit inside an obsidian frame becomes a nether portal.
+    // BaseFireBlock.getState (BaseFireBlock.java#L45-49): soul fire on soul sand/soil,
+    // otherwise FireBlock.getStateForPlacement (side props from flammable neighbours).
+    const state = this.fire.igniteState(t.x, t.y, t.z);
+    if (!state) return;
+    // BaseFireBlock.canBePlacedAt: the fire must survive there (or light a portal frame).
     const axis: PortalAxis = hit.face === 4 || hit.face === 5 ? 'z' : 'x';
     const shape = findEmptyPortalShape(this.portalLevel(), t.x, t.y, t.z, axis);
+    if (!this.fire.igniteCanSurvive(t.x, t.y, t.z, state) && !shape) return;
+    this.level.setBlockState(t.x, t.y, t.z, state);
+    this.updateNeighbors(t.x, t.y, t.z);
+    // BaseFireBlock.onPlace: a fire lit inside an obsidian frame becomes a nether portal.
     if (shape) {
       createPortalBlocks(this.portalLevel(), shape);
       this.sounds.play('block.portal.trigger', t.x + 0.5, t.y + 0.5, t.z + 0.5, 1, 1);
     }
+    // FireBlock.onPlace schedules the first FireBlock.tick; soul fire never ticks
+    // (SoulFireBlock has no tick — it burns until its base block is broken).
+    if (this.mc.blockOf(state).name === 'fire') this.fire.onFirePlaced(t.x, t.y, t.z);
     if (this.options.gamemode !== 'creative') this.survival.getSelectedStack().hurtAndBreak(1);
     this.sounds.play('item.flintandsteel.use', t.x + 0.5, t.y + 0.5, t.z + 0.5, 1, 1);
     this.useCooldown = 10;
@@ -6180,6 +6220,9 @@ export class Game {
       }
     }
     this.redstone?.onBlockChanged(x, y, z);
+    // FireBlock.updateShape / SoulFireBlock.updateShape: fires re-check canSurvive and
+    // recompute their side properties when a neighbour changes.
+    this.fire?.onNeighborChanged(x, y, z);
     this.removeUnsupportedAround(x, y, z, 0);
   }
 
@@ -6672,6 +6715,7 @@ export class Game {
     this.tickNetherPortal();
     this.syncPotionMovement();
     this.redstone.tick();
+    this.fire.tick();
     this.tickHoppers();
     this.tickStatistics(moved.jumped);
     this.tickSleep();

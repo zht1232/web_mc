@@ -40,6 +40,9 @@ import { FishingBobber } from '../vanilla/world/entity/projectile/FishingBobber.
 import { ThrownEgg } from '../vanilla/world/entity/projectile/ThrownEgg.js';
 import { ThrownPotion } from '../vanilla/world/entity/projectile/ThrownPotion.js';
 import { EnderPearl } from '../vanilla/world/entity/projectile/EnderPearl.js';
+import { Snowball } from '../vanilla/world/entity/projectile/Snowball.js';
+import { ThrownExperienceBottle } from '../vanilla/world/entity/projectile/ThrownExperienceBottle.js';
+import { DEG_TO_RAD } from '../vanilla/core/Mth.js';
 import { AreaEffectCloud } from '../vanilla/world/entity/AreaEffectCloud.js';
 import { RedstoneSystem } from '../vanilla/world/redstone/RedstoneSystem.js';
 import type { Entity, Targetable } from '../vanilla/world/entity/Entity.js';
@@ -96,6 +99,7 @@ import type { LevelLike } from './renderer/environment/EnvCommon.js';
 import {
   ParticleEngine, spawnBlockBreakParticles, spawnCriticalHit, spawnExplosion, spawnHearts,
   spawnPortal, spawnPotionCloudParticles, spawnSweepAttack,
+  spawnSnowballShatter, spawnPotionBreak,
 } from './particle/ParticleEngine.js';
 import { AmbientParticles } from './particle/AmbientParticles.js';
 import { SoundEngine, type SoundCategory, type SoundHandle } from './audio/SoundEngine.js';
@@ -4904,6 +4908,7 @@ export class Game {
     const n = item.name;
     if (n === 'bow' || n === 'fishing_rod' || n === 'egg' || n === 'potion'
       || n === 'splash_potion' || n === 'lingering_potion' || n === 'ender_pearl'
+      || n === 'snowball' || n === 'experience_bottle'
       || n === 'bucket'
       || n === 'water_bucket' || n === 'lava_bucket' || n === 'glass_bottle'
       || n === 'flint_and_steel' || n === 'minecart' || n === 'chest_minecart'
@@ -5023,6 +5028,16 @@ export class Game {
     // EnderpearlItem.use: throw the pearl, 1 s item cooldown (Player.getCooldowns).
     if (held.item?.name === 'ender_pearl') {
       if (!this.survival.cooldowns.isOnCooldown(held)) this.throwEnderPearl(held);
+      return;
+    }
+    // SnowballItem.use: instant throw at 1.5 power, no item cooldown.
+    if (held.item?.name === 'snowball') {
+      this.throwSnowball(held);
+      return;
+    }
+    // ExperienceBottleItem.use: lobbed at 0.7 power with a 20° upward bias, no cooldown.
+    if (held.item?.name === 'experience_bottle') {
+      this.throwExperienceBottle(held);
       return;
     }
     const food = held.item?.food;
@@ -5403,6 +5418,86 @@ export class Game {
     this.sounds.play('entity.enderman.teleport', x, y + 1, z, 1, 1);
     if (this.options.gamemode !== 'creative') this.survival.damage(5, 'ender_pearl');
     this.hudValid = false;
+  }
+
+  /**
+   * SnowballItem.use: throw instantly at 1.5 blocks/tick (PROJECTILE_SHOOT_POWER),
+   * consume one, no item cooldown in vanilla.
+   */
+  private throwSnowball(held: ItemStack): void {
+    const dir = this.lookVector();
+    const eye = this.cameraEye();
+    const ball = new Snowball(
+      this.level,
+      eye.x + dir.x * 0.3,
+      eye.y - 0.1,
+      eye.z + dir.z * 0.3,
+    );
+    ball.owner = this.entityManager.getPlayerTarget();
+    ball.item = held.copy();
+    ball.onImpact = (x, y, z) => spawnSnowballShatter(x, y + 0.1, z);
+    // Projectile.spawnProjectileFromRotation(..., 0.0, 1.5, 1.0): no pitch offset.
+    ball.shoot(dir.x * 1.5, dir.y * 1.5, dir.z * 1.5);
+    this.entityManager.spawnEntity(ball);
+    this.player.swingHand();
+    // SnowballItem.use: volume 0.5, pitch 0.4 / (random * 0.4 + 0.8).
+    this.sounds.play('entity.snowball.throw', eye.x, eye.y, eye.z, 0.5, 0.4 / (Math.random() * 0.4 + 0.8));
+    this.stats.award('used', 'snowball');
+    if (this.options.gamemode !== 'creative') this.survival.inventory.removeFromSelected(false);
+    this.useCooldown = 10;
+  }
+
+  /**
+   * ExperienceBottleItem.use: lob the bottle at power 0.7 with the pitch raised
+   * 20° (shootFromRotation xRot - 20), consume one, no item cooldown in vanilla.
+   */
+  private throwExperienceBottle(held: ItemStack): void {
+    const dir = this.lookVector();
+    const eye = this.cameraEye();
+    const bottle = new ThrownExperienceBottle(
+      this.level,
+      eye.x + dir.x * 0.3,
+      eye.y - 0.1,
+      eye.z + dir.z * 0.3,
+    );
+    bottle.owner = this.entityManager.getPlayerTarget();
+    bottle.item = held.copy();
+    bottle.onImpact = (x, y, z, nx, ny, nz) => this.experienceBottleImpact(x, y, z, nx, ny, nz);
+    // shootFromRotation(player, xRot - 20, yRot, 0, 0.7, 1.0): rotate the look
+    // vector 20° upward in its vertical plane, then scale by the power.
+    const up = 20 * DEG_TO_RAD;
+    const hLen = Math.hypot(dir.x, dir.z) || 1e-4;
+    const newH = hLen * Math.cos(up) - dir.y * Math.sin(up);
+    const vx = (dir.x / hLen) * newH;
+    const vy = dir.y * Math.cos(up) + hLen * Math.sin(up);
+    const vz = (dir.z / hLen) * newH;
+    bottle.shoot(vx * 0.7, vy * 0.7, vz * 0.7);
+    this.entityManager.spawnEntity(bottle);
+    this.player.swingHand();
+    // ExperienceBottleItem.use: volume 0.5, pitch 0.4 / (random * 0.4 + 0.8).
+    this.sounds.play('entity.experience_bottle.throw', eye.x, eye.y, eye.z, 0.5, 0.4 / (Math.random() * 0.4 + 0.8));
+    this.stats.award('used', 'experience_bottle');
+    if (this.options.gamemode !== 'creative') this.survival.inventory.removeFromSelected(false);
+    this.useCooldown = 10;
+  }
+
+  /**
+   * ThrownExperienceBottle.onHit: potion-break burst, then XP orbs worth
+   * 3 + nextInt(5) + nextInt(5). Vanilla splits the value into orb sizes and
+   * merges them; this project spawns a single orb with the total (convention at
+   * Game.breakBlock/killXp). The orb gets the vanilla random kick flipped along
+   * the hit normal and is nudged half a bbox along it.
+   */
+  private experienceBottleImpact(x: number, y: number, z: number, nx: number, ny: number, nz: number): void {
+    spawnPotionBreak(x, y + 0.1, z);
+    const value = 3 + Math.floor(Math.random() * 5) + Math.floor(Math.random() * 5);
+    const orb = new ExperienceOrb(this.level, x + nx * 0.125, y + ny * 0.125, z + nz * 0.125, value);
+    let mx = (Math.random() * 0.2 - 0.1) * 2;
+    let my = Math.random() * 0.2 * 2;
+    let mz = (Math.random() * 0.2 - 0.1) * 2;
+    if (nx * mx + ny * my + nz * mz < 0) { mx = -mx; my = -my; mz = -mz; }
+    orb.vx = mx; orb.vy = my; orb.vz = mz;
+    this.entityManager.spawnEntity(orb);
   }
 
   /**

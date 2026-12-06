@@ -396,6 +396,44 @@ export function spawnPortal(x: number, y: number, z: number, count = 24): number
   return made;
 }
 
+/** Snowball.onHit broadcast event 3: a burst of 8 item-snowball particles. Vanilla
+ *  uses ItemParticleOption (the ITEM particle type is not ported yet), so SNOWFLAKE
+ *  stands in for the snow puff. */
+export function spawnSnowballShatter(x: number, y: number, z: number, count = 8): number {
+  const e = ParticleEngine.get();
+  const rng = e.random;
+  let made = 0;
+  for (let i = 0; i < count; i++) {
+    const ok = e.add({
+      type: ParticleType.SNOWFLAKE,
+      x: x + spread(rng, 0.25), y: y + spread(rng, 0.25), z: z + spread(rng, 0.25),
+      vx: spread(rng, 0.2), vy: spread(rng, 0.2), vz: spread(rng, 0.2),
+      lifetime: 12,
+    });
+    if (ok >= 0) made++;
+  }
+  return made;
+}
+
+/** ThrownExperienceBottle.onHit levelEvent 2002: the potion-break burst. Vanilla
+ *  tints spell particles -13083194 (the SPELL type is not ported yet), so SPLASH
+ *  stands in. */
+export function spawnPotionBreak(x: number, y: number, z: number, count = 8): number {
+  const e = ParticleEngine.get();
+  const rng = e.random;
+  let made = 0;
+  for (let i = 0; i < count; i++) {
+    const ok = e.add({
+      type: ParticleType.SPLASH,
+      x: x + spread(rng, 0.3), y: y + spread(rng, 0.3), z: z + spread(rng, 0.3),
+      vx: spread(rng, 0.25), vy: 0.2 + spread(rng, 0.15), vz: spread(rng, 0.25),
+      lifetime: 12,
+    });
+    if (ok >= 0) made++;
+  }
+  return made;
+}
+
 /** Player.attack sweeping hit: one SweepAttackParticle in front of the attacker. */
 export function spawnSweepAttack(x: number, y: number, z: number, yawDeg: number): number {
   const e = ParticleEngine.get();

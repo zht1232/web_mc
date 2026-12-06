@@ -28,13 +28,14 @@ export class ExperienceOrb extends Entity {
     this.vy = (this.vy - 0.03) * 0.98;
     this.vx *= 0.98; this.vz *= 0.98;
     if (this.onGround) { this.vx *= 0.6; this.vz *= 0.6; }
-    // drift toward the player when close
+    // drift toward the player when close (vanilla MAX_FOLLOW_DIST = 8,
+    // ExperienceOrb.java:34 — 3 left thrown XP bottles out of reach)
     const world = this.world;
     const p = world ? world.getPlayer() : null;
     if (p) {
       const dx = p.getX() - this.x, dz = p.getZ() - this.z;
       const d = Math.hypot(dx, dz);
-      if (d < 3 && d > 0.01) {
+      if (d < 8 && d > 0.01) {
         this.vx += (dx / d) * 0.03;
         this.vz += (dz / d) * 0.03;
       }

@@ -184,6 +184,8 @@ export class EntityRenderDispatcher {
     this.renderers.set('splash_potion', this.itemEntityRenderer);
     this.renderers.set('lingering_potion', this.itemEntityRenderer);
     this.renderers.set('ender_pearl', this.itemEntityRenderer);
+    this.renderers.set('snowball', this.itemEntityRenderer);
+    this.renderers.set('experience_bottle', this.itemEntityRenderer);
 
     // kick off texture loading; render() simply skips textures not ready yet
     void this.init(base).catch(() => { /* headless / missing assets are non-fatal */ });

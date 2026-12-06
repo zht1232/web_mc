@@ -491,9 +491,10 @@ void main() {
       reflAlpha *= clamp(lViewPosRT - lViewPos + 3.0, 0.0, 1.0);
       // Grazing-angle gate: at steep view angles the screen-space weight fades to 0 so the
       // sky reflection dominates; shoreline (glancing) reflections are unchanged.
-      // GLSL leaves smoothstep(edge0, edge1) undefined when edge0 >= edge1; the old
-      // smoothstep(1.0, 0.6, x) was reversed, which flickered between drivers / frames
-      // (the "looking straight down flashes" report).
+      // GLSL leaves smoothstep(edge0, edge1) undefined when edge0 >= edge1; a reversed
+      // smoothstep(1.0, 0.6, x) decay flickered between drivers / frames
+      // (the "looking straight down flashes" report), so the falloff is expressed as
+      // 1.0 - smoothstep(0.55, 0.95, steepness) instead.
       reflAlpha *= 1.0 - smoothstep(0.55, 0.95, steepness);
     } else if (uDebug == 16) {
       fragColor = vec4(0.0, err, sampleDepth, 1.0);

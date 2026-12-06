@@ -78,7 +78,9 @@ uniform sampler2D uTex;
 uniform sampler2D uLightmap;
 uniform int uHasLightmap;
 uniform sampler2D uSceneDepth;
+uniform sampler2D uSceneDepthPre;
 uniform int uHasSceneDepth;
+uniform int uHasSceneDepthPre;
 uniform vec2 uScreenSize;
 uniform vec3 uFogColor;
 uniform float uFogStart;
@@ -87,9 +89,15 @@ uniform float uFogAlpha;
 out vec4 fragColor;
 void main() {
   // Post-composite weather has no depth attachment: compare the fragment's clip depth with
-  // the scene depth copy so terrain/hand still occlude rain columns.
+  // the closer of the post-hand and pre-hand scene depth copies so terrain, water AND the
+  // first-person arm still occlude rain columns (the hand pass clears the shared depth
+  // buffer, so the post-hand copy alone reads 1.0 for every world pixel).
   if (uHasSceneDepth == 1) {
     float sceneDepth = texture(uSceneDepth, gl_FragCoord.xy / uScreenSize).r;
+    if (uHasSceneDepthPre == 1) {
+      float pre = texture(uSceneDepthPre, gl_FragCoord.xy / uScreenSize).r;
+      sceneDepth = min(sceneDepth, pre);
+    }
     if (vClipDepth * 0.5 + 0.5 > sceneDepth + 1.0e-5) discard;
   }
   vec4 tex = texture(uTex, vUV);
@@ -246,6 +254,7 @@ export class WeatherRenderer {
     level?: LevelLike | null,
     fog?: { start: number; end: number; color: readonly [number, number, number] } | null,
     sceneDepth?: WebGLTexture | null,
+    sceneDepthPre?: WebGLTexture | null,
   ): void {
     const gl = this.gl;
     const intensity = Math.min(1, Math.max(0, rainLevelOf(level)));
@@ -363,6 +372,19 @@ export class WeatherRenderer {
         this.program.set1i('uSceneDepth', 2);
         this.program.set1i('uHasSceneDepth', 1);
         this.program.set2f('uScreenSize', gl.drawingBufferWidth || 1, gl.drawingBufferHeight || 1);
+        // Pre-hand depth copy: the hand pass clears the shared depth buffer, so the
+        // post-hand copy alone reads 1.0 for every world pixel and rain would draw
+        // through terrain. Occlusion tests the closer of the two depths (same fix
+        // as the volumetric clouds, PostShaders CLOUD_FRAG min(uDepth, uDepthPre)).
+        if (sceneDepthPre) {
+          gl.activeTexture(gl.TEXTURE3);
+          gl.bindTexture(gl.TEXTURE_2D, sceneDepthPre);
+          this.program.set1i('uSceneDepthPre', 3);
+          this.program.set1i('uHasSceneDepthPre', 1);
+          gl.activeTexture(gl.TEXTURE2);
+        } else {
+          this.program.set1i('uHasSceneDepthPre', 0);
+        }
       } else {
         this.program.set1i('uHasSceneDepth', 0);
       }

@@ -262,7 +262,7 @@ export class SurvivalState implements FoodTickPlayer, MenuPlayer {
    * Creative mode is invulnerable (Player.abilities.invulnerable); the 10-tick
    * LivingEntity.invulnerableTime applies to every non-starvation source.
    */
-  damage(amount: number, source: string): void {
+  damage(amount: number, source: string, opts?: { projectile?: boolean }): void {
     if (amount <= 0 || this.hp <= 0) return;
     if (this.gamemode === 'creative') return;
     // Fire Resistance: immune to fire/lava/hot-floor damage sources.
@@ -282,6 +282,15 @@ export class SurvivalState implements FoodTickPlayer, MenuPlayer {
       if (dmg < 0) dmg = 0;
       // DamageSource.getFoodExhaustion: 0.1 for player attacks / explosions.
       if (source === 'explosion' || source === 'player') this.food.addExhaustion(0.1);
+    }
+    // LivingEntity.getDamageAfterMagicAbsorb (26.2): only sonic_boom bypasses
+    // enchantments (tags/damage_type/bypasses_enchantments.json); the EPF from the
+    // armor enchantments scales the damage by (1 - min(20, epf) / 25) via
+    // CombatRules.getDamageAfterMagicAbsorb. Starvation and the other
+    // bypasses_armor sources still take the enchantment reduction in vanilla.
+    if (source !== 'sonic_boom') {
+      const epf = this.inventory.enchantmentProtectionBonus(source, opts?.projectile === true);
+      if (epf > 0) dmg = dmg * (1 - Math.min(20, epf) / 25);
     }
     this.invulnerableTicks = 10;
     this.hurtTicks = 10;

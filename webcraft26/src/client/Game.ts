@@ -78,7 +78,7 @@ import type {
   ContainerMenuLike, CreateWorldOptions, GuiOptions, ScreenRef, WorldListProvider,
 } from './gui/Types.js';
 import { SurvivalState, loadWorldData, getWorldData, type PlayerMoved } from '../vanilla/gameplay/SurvivalState.js';
-import { SLOT_OFFHAND } from '../vanilla/world/entity/player/Inventory.js';
+import { ARMOR_SLOTS, SLOT_OFFHAND } from '../vanilla/world/entity/player/Inventory.js';
 import { ItemStack, type ItemComponents } from '../vanilla/world/item/ItemStack.js';
 import { ItemEntity } from '../vanilla/world/entity/item/ItemEntity.js';
 import { PrimedTnt } from '../vanilla/world/entity/item/PrimedTnt.js';
@@ -867,12 +867,27 @@ export class Game {
       this.redstone.setDetectorRail(x, y, z, occupied);
     // PlayerTarget forwards mob/arrow damage here; the survival facade owns armor, i-frames and death.
     const pt = this.entityManager.getPlayerTarget();
-    if (pt) pt.onHurt = (amount, attacker) => {
+    if (pt) pt.onHurt = (amount, attacker, projectile) => {
       this.wakeUp(false);
       // LivingEntity.hurt: a raised shield cancels damage arriving from the front.
       if (this.tryBlockDamage(attacker)) return;
-      this.survival.damage(amount, attacker ? attacker.getTypeName() : 'mob');
+      this.survival.damage(amount, attacker ? attacker.getTypeName() : 'mob', { projectile: projectile === true });
       this.stats.award('custom', 'damage_taken', Math.round(amount * 10));
+      // Thorns enchantment (26.2 thorns.json post_attack): every armor piece with
+      // thorns rolls 15% x level (random_chance, linear 0.15) to deal the attacker
+      // 1..5 damage (minecraft:thorns source) and take 2 durability itself.
+      if (attacker && !projectile) {
+        let thorns = 0;
+        for (const slot of ARMOR_SLOTS) {
+          const stack = this.survival.inventory.getItem(slot);
+          const lvl = stack.isEmpty() ? 0 : stack.getEnchantmentLevel('thorns');
+          if (lvl > 0 && Math.random() < 0.15 * lvl) {
+            thorns += 1 + Math.floor(Math.random() * 5);
+            stack.hurtAndBreak(2);
+          }
+        }
+        if (thorns > 0) attacker.hurt(thorns, pt);
+      }
       // LivingEntity.hurt knockback: push the player away from the attacker,
       // strength 0.4 horizontal / 0.36 vertical (Player has its own physics).
       if (attacker) {
@@ -7065,14 +7080,14 @@ export class Game {
     // be seen through a hole in the terrain: their lightmap brightness made them read as white
     // specks floating in the dark cave. Vanilla hides them with the terrain; skipping the pass
     // has the same visible result without drawing them at all.
-    const drawWeather = (sceneDepth: WebGLTexture | null): void => {
+    const drawWeather = (sceneDepth: WebGLTexture | null, sceneDepthPre?: WebGLTexture | null): void => {
       this.weatherRenderer.lightmap = this.textures.lightmap;
       if (!skyVisible) return;
       this.weatherRenderer.render(this.renderer.viewProjection, camera, this.level.time, this.levelLike, {
         start: skyState.fogStartDistance,
         end: skyState.fogEndDistance,
         color: skyState.fogColor,
-      }, sceneDepth);
+      }, sceneDepth, sceneDepthPre);
     };
     // Shaders off has no volumetric-cloud composite to fight with, so keep the vanilla order
     // (weather before the hand, depth-tested against the scene buffer).
@@ -7113,11 +7128,13 @@ export class Game {
     // With shaders on the volumetric clouds are blended inside endScene(). Drawing rain before
     // that let every cloud pixel paint over the rain (the "clouds hide the rain" report).
     // Draw weather last instead; the default framebuffer has no scene depth, so the shader
-    // compares its clip depth against the depth copy captured above.
+    // compares its clip depth against BOTH depth copies (post-hand + pre-hand, min) — the
+    // hand pass clears the shared depth buffer, so the post-hand copy alone reads 1.0 for
+    // every world pixel and rain would draw through terrain.
     if (this.renderer.shadersEnabled) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, this.glCanvas.width, this.glCanvas.height);
-      drawWeather(this.renderer.post.weatherDepth);
+      drawWeather(this.renderer.post.weatherDepth, this.renderer.post.weatherDepthPre);
     }
 
     // Vanilla hides the HUD behind every menu (ChatScreen is the one exception). Rendering it first

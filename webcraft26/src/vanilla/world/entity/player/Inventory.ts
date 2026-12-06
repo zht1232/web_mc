@@ -26,6 +26,18 @@ export const EQUIPMENT_SLOT_MAPPING: Readonly<Record<number, EquipSlot>> = {
 };
 export const ARMOR_SLOTS = [36, 37, 38, 39] as const;
 
+/**
+ * Damage-source names that count as fire / projectile for the protection enchantment
+ * conditions (fire_protection.json `is_fire`, projectile_protection.json
+ * `is_projectile`). Fire list matches SurvivalState's Fire Resistance sources.
+ */
+export const FIRE_DAMAGE_SOURCES: ReadonlySet<string> = new Set([
+  'fire', 'lava', 'on_fire', 'in_fire', 'hot_floor', 'campfire',
+]);
+export const PROJECTILE_DAMAGE_SOURCES: ReadonlySet<string> = new Set([
+  'arrow', 'trident', 'snowball', 'egg', 'splash_potion',
+]);
+
 export class PlayerInventory extends AbstractContainer {
   private readonly items: ItemStack[] = new Array(INVENTORY_SIZE).fill(ItemStack.EMPTY);
   private readonly equipment = new Map<number, ItemStack>();
@@ -266,7 +278,9 @@ export class PlayerInventory extends AbstractContainer {
   getArmorValue(): number {
     let total = 0;
     for (const slot of ARMOR_SLOTS) {
-      const a = this.getItem(slot).item?.armor;
+      const stack = this.getItem(slot);
+      if (stack.isEmpty()) continue;
+      const a = stack.item?.armor;
       if (a) total += a.defense;
     }
     return total;
@@ -274,10 +288,36 @@ export class PlayerInventory extends AbstractContainer {
   getArmorToughness(): number {
     let total = 0;
     for (const slot of ARMOR_SLOTS) {
-      const a = this.getItem(slot).item?.armor;
+      const stack = this.getItem(slot);
+      if (stack.isEmpty()) continue;
+      const a = stack.item?.armor;
       if (a) total += a.toughness;
     }
     return total;
+  }
+
+  /**
+   * EnchantmentHelper.getDamageProtection (26.2 datapack effects, EPF):
+   *   protection            +1 × level            (any non-invulnerability-bypassing source)
+   *   feather_falling       +3 × level            (fall only — feather_falling.json base 3.0)
+   *   fire_protection       +2 × level            (is_fire — fire_protection.json base 2.0)
+   *   blast_protection      +2 × level            (is_explosion — blast_protection.json base 2.0)
+   *   projectile_protection +2 × level            (is_projectile — projectile_protection.json)
+   * Consumed by CombatRules.getDamageAfterMagicAbsorb in SurvivalState.damage.
+   */
+  enchantmentProtectionBonus(source: string, projectile: boolean): number {
+    let epf = 0;
+    for (const slot of ARMOR_SLOTS) {
+      const stack = this.getItem(slot);
+      if (stack.isEmpty()) continue;
+      const lvl = (id: string) => stack.getEnchantmentLevel(id);
+      epf += lvl('protection');
+      if (source === 'fall') epf += 3 * lvl('feather_falling');
+      if (FIRE_DAMAGE_SOURCES.has(source)) epf += 2 * lvl('fire_protection');
+      if (source === 'explosion') epf += 2 * lvl('blast_protection');
+      if (projectile || PROJECTILE_DAMAGE_SOURCES.has(source)) epf += 2 * lvl('projectile_protection');
+    }
+    return epf;
   }
 
   /** Inventory.tick: decay pop-time animation; per-item inventoryTick is a no-op here. */

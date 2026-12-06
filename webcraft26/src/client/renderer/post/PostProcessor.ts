@@ -697,6 +697,14 @@ export class PostProcessor {
     if (this.depthPostHandCopied && this.depthPostHandTex) return this.depthPostHandTex;
     return this.depthCopied ? this.depthCopyTex : null;
   }
+  /**
+   * Pre-hand scene depth (opaque world only). The weather pass takes min(both): the hand
+   * pass clears the shared depth buffer, so the post-hand copy reads 1.0 for every world
+   * pixel and the rain would draw through terrain (review finding, 2026-12-06).
+   */
+  get weatherDepthPre(): WebGLTexture | null {
+    return this.depthCopied ? this.depthCopyTex : null;
+  }
   get blackTexture(): WebGLTexture { return this.blackTex; }
   get targetWidth(): number { return this.width; }
   get targetHeight(): number { return this.height; }

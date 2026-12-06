@@ -15,7 +15,7 @@ import type { Targetable } from './Entity.js';
 
 export class PlayerTarget extends LivingEntity {
   /** Set by Game: forwards mob/arrow damage to SurvivalState.damage(). */
-  onHurt?: (amount: number, attacker: Targetable | null) => void;
+  onHurt?: (amount: number, attacker: Targetable | null, projectile?: boolean) => void;
 
   constructor(level: ClientLevel, private player: Player | null) {
     super(entityType('player'), level);
@@ -49,9 +49,9 @@ export class PlayerTarget extends LivingEntity {
   }
 
   /** Damage to the human player is applied by the main game, not by mob AI. */
-  hurt(amount: number, attacker: Targetable | null): boolean {
+  hurt(amount: number, attacker: Targetable | null, projectile?: boolean): boolean {
     if (amount <= 0 || !this.player) return false;
-    if (this.onHurt) this.onHurt(amount, attacker);
+    if (this.onHurt) this.onHurt(amount, attacker, projectile);
     return true;
   }
 }

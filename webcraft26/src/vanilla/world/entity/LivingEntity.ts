@@ -97,7 +97,7 @@ export class LivingEntity extends Entity implements Targetable {
   isAlive(): boolean { return !this.removed && !this.dead; }
 
   /** Vanilla LivingEntity.hurt: i-frames, armor reduction, knockback, death. */
-  hurt(amount: number, attacker: Targetable | null): boolean {
+  hurt(amount: number, attacker: Targetable | null, _projectile?: boolean): boolean {
     if (this.dead || this.removed || amount <= 0) return false;
     if (this.hurtTime > 0) return false; // invulnerability frames
     const armor = this.getArmorValue();

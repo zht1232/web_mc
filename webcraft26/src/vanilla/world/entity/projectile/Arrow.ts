@@ -95,7 +95,8 @@ export class Arrow extends Entity {
     const target = world.getPlayer();
     if (!target || !target.isAlive() || target === this.owner) return;
     if (!this.segmentHits(target, oldX, oldY, oldZ)) return;
-    target.hurt(this.damage, this.owner);
+    // Arrow hits are projectile damage (projectile_protection condition, 26.2).
+    target.hurt(this.damage, this.owner, true);
     this.remove();
   }
 

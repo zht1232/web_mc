@@ -5223,6 +5223,8 @@ export class Game {
       this.igniteBlock(hit);
       return;
     }
+    // BoneMealItem.useOn: grow a bonemealable crop (consuming the click before placement).
+    if (heldUseName === 'bone_meal' && this.useBoneMeal(hit)) return;
     // SpawnEggItem.useOn: spawn at the clicked face (0 down, 1 up, 2 north, 3 south, 4 west, 5 east).
     const heldStack = this.survival.getSelectedStack();
     const eggType = heldStack.item ? this.spawnEggType(heldStack.item.name) : null;
@@ -6038,6 +6040,33 @@ export class Game {
     if (this.options.gamemode !== 'creative') this.survival.getSelectedStack().hurtAndBreak(1);
     this.sounds.play('item.flintandsteel.use', t.x + 0.5, t.y + 0.5, t.z + 0.5, 1, 1);
     this.useCooldown = 10;
+  }
+
+  /**
+   * BoneMealItem.useOn -> growCrop (BoneMealItem.java#L64-79): a BonemealableBlock with
+   * isValidBonemealTarget consumes one bone meal — shrink(1) runs even when
+   * isBonemealSuccess is false. CropBlock (CropBlock.java#L174-198):
+   * isValidBonemealTarget = !isMaxAge, isBonemealSuccess = true, performBonemeal ->
+   * growCrops: age = min(maxAge, age + Mth.nextInt(random, 2, 5)).
+   * The grass-spreading (NEIGHBOR_SPREADER) and water-plant branches need the
+   * feature/tree systems and stay on the ledger.
+   */
+  private useBoneMeal(hit: { x: number; y: number; z: number }): boolean {
+    const state = this.level.getBlockState(hit.x, hit.y, hit.z);
+    if (!state) return false;
+    const name = this.mc.blockOf(state).name;
+    const maxAge = name === 'wheat' || name === 'carrots' || name === 'potatoes'
+      ? 7
+      : name === 'beetroots' ? 3 : -1;
+    if (maxAge < 0) return false;
+    const age = Number(this.mc.getProp(state, 'age') ?? '0');
+    if (age >= maxAge) return false; // isValidBonemealTarget: !isMaxAge
+    const increase = 2 + Math.floor(this.survival.random.nextDouble() * 4); // Mth.nextInt(2, 5)
+    this.level.setBlockState(hit.x, hit.y, hit.z,
+      this.mc.withProp(state, 'age', String(Math.min(maxAge, age + increase))));
+    if (this.options.gamemode !== 'creative') this.survival.inventory.removeFromSelected(false);
+    this.useCooldown = 8;
+    return true;
   }
 
   /** `minecraft:zombie_spawn_egg` -> `zombie`; null for non-spawn-egg items. */

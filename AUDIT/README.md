@@ -1,6 +1,6 @@
 ﻿# 质量审计基线 · 9da68140
 
-[审计流程](WORKFLOW.md) · [任务队列](TASKS.md) · [证据标准](METHODOLOGY.md)
+[项目总览](DASHBOARD.md) · [逐项检查清单](CHECKLIST.md) · [审计流程](WORKFLOW.md) · [任务队列](TASKS.md) · [证据标准](METHODOLOGY.md)
 
 在 `webcraft26` 执行 `npm run audit`，读取当前工作区中 Git 跟踪的 `src/**/*.ts`，输出 `shots/audit/latest.json`（含 HEAD、源码变更、候选行号与探针实测值）。报告默认不阻断；`npm run audit -- --strict` 在探针不达标时退出 1。`npm run audit:test` 检查工具和对照组，不代表产品通过。
 

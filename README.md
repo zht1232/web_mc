@@ -1,5 +1,7 @@
 # WebCraft26
 
+![Minecraft Browser 项目横幅](docs/images/project-banner.png)
+
 A browser port of **Minecraft 26.2 (Java Edition)** built with TypeScript, WebGL2 and a
 Canvas2D GUI. It runs entirely in the browser and imports game assets from your own
 local Minecraft installation.
@@ -12,7 +14,7 @@ local Minecraft installation.
 包含区块流式加载、光影、GUI、实体、红石与存档；仓库不包含官方素材，需要用自己的
 正版客户端导入。客户端代码在 [`webcraft26/`](webcraft26)。
 
-[项目文档与审计分工](AUDIT/WORKFLOW.md) · [剩余工作总账](webcraft26/REPORTS/GAP-AUDIT-2026-12-05.md) · [审计基线](AUDIT/README.md)
+[审计总览](AUDIT/DASHBOARD.md) · [项目文档与审计分工](AUDIT/WORKFLOW.md) · [剩余工作总账](webcraft26/REPORTS/GAP-AUDIT-2026-12-05.md) · [审计基线](AUDIT/README.md)
 
 ## Status
 

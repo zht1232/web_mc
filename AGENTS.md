@@ -4,7 +4,9 @@
 > 终极目标：在浏览器里逐项 1:1 复刻原版体验（含 Complementary Reimagined r5.9.3 风格光影）。Paper 联机不做。
 >
 > 本文件是**所有 agent 的硬约束**，优先级高于任何会话内记忆和口头指示。
-> 协作流程见 `REPORTS/ORCHESTRATION.md`，当前目标见 `REPORTS/GOALS.md`，剩余工作唯一全量入口是 `webcraft26/REPORTS/GAP-AUDIT-2026-12-05.md`。
+> 仓库内共享的审计流程见 [AUDIT/WORKFLOW.md](AUDIT/WORKFLOW.md)。没有本机私有报告时，按共享文档限定任务；缺少验证材料就标明未验证，不自行补全。
+
+> 本机协作流程见 `REPORTS/ORCHESTRATION.md`，当前目标见 `REPORTS/GOALS.md`，剩余工作唯一全量入口是 `webcraft26/REPORTS/GAP-AUDIT-2026-12-05.md`。
 
 ## 0. 两条铁律
 

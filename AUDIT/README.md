@@ -1,5 +1,7 @@
 ﻿# 质量审计基线 · 9da68140
 
+[审计流程](WORKFLOW.md) · [任务队列](TASKS.md) · [证据标准](METHODOLOGY.md)
+
 在 `webcraft26` 执行 `npm run audit`，读取当前工作区中 Git 跟踪的 `src/**/*.ts`，输出 `shots/audit/latest.json`（含 HEAD、源码变更、候选行号与探针实测值）。报告默认不阻断；`npm run audit -- --strict` 在探针不达标时退出 1。`npm run audit:test` 检查工具和对照组，不代表产品通过。
 
 基线：工作区和 `git archive HEAD src` 导出的独立源码均测得 356 个 TS 文件、209 个候选，以下四组输出相同。工作区候选分为注释 49、单一常量返回 120、空函数体 40。不是 209 个 Bug：空回调、兼容接口、合法的常量返回都可能命中。此扫描不检查调用可达性、CSS、资源或动态注册，不能推算功能完成率。

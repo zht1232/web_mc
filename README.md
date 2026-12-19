@@ -12,6 +12,8 @@ local Minecraft installation.
 包含区块流式加载、光影、GUI、实体、红石与存档；仓库不包含官方素材，需要用自己的
 正版客户端导入。客户端代码在 [`webcraft26/`](webcraft26)。
 
+[项目文档与审计分工](AUDIT/WORKFLOW.md) · [剩余工作总账](webcraft26/REPORTS/GAP-AUDIT-2026-12-05.md) · [审计基线](AUDIT/README.md)
+
 ## Status
 
 The single-player core loop is playable and covered by automated tests:
@@ -26,9 +28,9 @@ The single-player core loop is playable and covered by automated tests:
 - WebGL2 renderer with smooth lighting, sun shadows (PCF), HDR/bloom, SSAO, TAA,
   water, weather, particles and a first-person hand
 
-This is **not** full parity yet. Missing areas include the Nether and the End, vanilla
-structure templates, and several rendering details. The authoritative gap list is
-[`webcraft26/REPORTS/STATUS.md`](webcraft26/REPORTS/STATUS.md).
+Dimension support is partial. For remaining work, see the
+[gap tracker](webcraft26/REPORTS/GAP-AUDIT-2026-12-05.md). The older
+[status report](webcraft26/REPORTS/STATUS.md) is a historical snapshot.
 
 ## Quick start
 
